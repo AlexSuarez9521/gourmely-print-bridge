@@ -24,7 +24,7 @@ jobs:
       - run: npm ci
       - run: npm run test:version
       - run: npm run test:certificate
-      - name: Build disposable MSI without signing or updater artifacts
+      - name: Build the single lab MSI without signing or updater artifacts
         shell: pwsh
         run: |
           $config = Join-Path $env:RUNNER_TEMP lab.json
@@ -41,5 +41,13 @@ jobs:
         with:
           name: windows-rehearsal
           path: lab-results/summary.json
-          if-no-files-found: warn
+          if-no-files-found: error
+          retention-days: 7
+      - name: Keep only the MSI from the successful rehearsal
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-tested-msi
+          path: lab-results/GourmelyPrint-Bridge-0.1.8.msi
+          if-no-files-found: error
           retention-days: 7

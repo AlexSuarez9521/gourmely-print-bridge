@@ -34,6 +34,50 @@ function Install-Msi($file, $verb = '/i') {
     if (!$p.WaitForExit(120000) -or $p.ExitCode -ne 0) { throw 'MSI transaction failed or timed out' }
 }
 
+function Invoke-Rehearsal($old, $candidate) {
+    # FileShare.Read permits Windows Installer to read, but not replace, the package.
+    $file = Get-Item -LiteralPath $candidate
+    if (!$file.Length -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Invalid candidate MSI'
+    }
+    $lock = [IO.File]::OpenRead($file.FullName)
+    try {
+        Install-Msi $old
+        Start-Checked '0.1.7'
+        Stop-Bridge
+        $report.candidateName = $file.Name
+        $report.candidateSizeBytes = $lock.Length
+        $report.candidateSha256 = (Get-FileHash -InputStream $lock -Algorithm SHA256).Hash
+        Install-Msi $candidate
+        try {
+            Start-Checked '0.1.8'
+            Test-Queue
+        } finally {
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            Stop-Bridge
+            Install-Msi $candidate '/x'
+            if (Test-Path $exe) { throw 'Candidate still present' }
+            Install-Msi $old
+            Start-Checked '0.1.7'
+            $report.rollback = $timer.Elapsed.TotalSeconds
+            Record 'Rollback measured in seconds'
+            if ($timer.Elapsed.TotalSeconds -ge 300) { throw 'Rollback too slow' }
+        }
+        if ($script:expectedSecurity) { throw 'Interactive ACL proof unavailable; see summary' }
+        # Read back the upload path, not just the original handle or a build digest.
+        $tested = Get-Item -LiteralPath $candidate
+        if ($tested.Name -cne $report.candidateName -or $tested.Length -ne $report.candidateSizeBytes -or
+            (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash -cne $report.candidateSha256) {
+            throw 'Rehearsed MSI does not match artifact'
+        }
+        $report.outcome = 'passed hosted checks only'
+    } finally {
+        $lock.Dispose()
+        Stop-Bridge
+        Record 'End of rehearsal'
+    }
+}
+
 function Stop-Bridge {
     if ($script:bridge -and !$script:bridge.HasExited) {
         $script:bridge.Kill()
@@ -208,8 +252,10 @@ Invoke-WebRequest "https://github.com/$repo/releases/download/v0.1.7/$asset" -Ou
 if ('sha256:' + (Get-FileHash $old -Algorithm SHA256).Hash -ne $match[0].digest) { throw 'Old MSI mismatch' }
 $new = @(Get-ChildItem src-tauri/target/release/bundle/msi/*.msi)
 if ($new.Count -ne 1) { throw 'Expected one candidate MSI' }
-$candidate = $new[0].FullName
-$report.candidateSha256 = (Get-FileHash $candidate).Hash
+if ($new[0].Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected MSI link' }
+$candidate = Join-Path $PWD.Path 'lab-results/GourmelyPrint-Bridge-0.1.8.msi'
+Move-Item -LiteralPath $new[0].FullName -Destination $candidate
+$report.rollbackSha256 = $match[0].digest.Substring(7)
 Record 'MSIs located, published digest matched'
 
 New-Item -ItemType Directory $data | Out-Null
@@ -224,28 +270,4 @@ $fixture = @{
 }
 $fixture | ConvertTo-Json | Set-Content $config -Encoding utf8NoBOM
 $configHash = (Get-FileHash $config).Hash
-try {
-    Install-Msi $old
-    Start-Checked '0.1.7'
-    Stop-Bridge
-    Install-Msi $candidate
-    try {
-        Start-Checked '0.1.8'
-        Test-Queue
-    } finally {
-        $timer = [Diagnostics.Stopwatch]::StartNew()
-        Stop-Bridge
-        Install-Msi $candidate '/x'
-        if (Test-Path $exe) { throw 'Candidate still present' }
-        Install-Msi $old
-        Start-Checked '0.1.7'
-        $report.rollback = $timer.Elapsed.TotalSeconds
-        Record 'Rollback measured in seconds'
-        if ($timer.Elapsed.TotalSeconds -ge 300) { throw 'Rollback too slow' }
-    }
-    if ($script:expectedSecurity) { throw 'Interactive ACL proof unavailable; see summary' }
-    $report.outcome = 'passed hosted checks only'
-} finally {
-    Stop-Bridge
-    Record 'End of rehearsal'
-}
+Invoke-Rehearsal $old $candidate
