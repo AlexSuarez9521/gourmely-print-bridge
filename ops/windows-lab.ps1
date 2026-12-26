@@ -47,8 +47,9 @@ function Check-Health([string]$version) {
         $result = curl.exe --silent --fail --max-time 2 --noproxy '*' --resolve "$($name):8181:127.0.0.1" "https://$($name):8181/health"
         if ($LASTEXITCODE -eq 0) {
             $health = $result | ConvertFrom-Json
-            if (!$health.ok -or $health.version -ne $version -or !$health.relay.paired -or
-                !$health.local_print_intents.ok) { throw 'Unexpected version, pairing or ledger' }
+            if ($health.ok -isnot [bool] -or !$health.ok -or $health.version -cne $version -or
+                $health.relay.paired -isnot [bool] -or !$health.relay.paired -or
+                $health.local_print_intents.ok -isnot [bool] -or !$health.local_print_intents.ok) { throw 'Unexpected version, pairing or ledger' }
             $issue = [bool]$health.configuration_security
             if ($null -ne $script:expectedSecurity -and $issue -ne $script:expectedSecurity) {
                 throw 'Configuration security changed'
@@ -122,6 +123,16 @@ function Set-LabQueue([string]$method) {
     }
 }
 
+function Assert-PausedOutcome($first, [int]$job, $replay = $null) {
+    $expected = "Windows no confirmó la impresión del trabajo $job. Revisa el papel y la cola antes de volver a imprimir. No se reenvió."
+    if ($first.id -cne 'first' -or $first.ok -isnot [bool] -or $first.ok -or $first.error -cne $expected) {
+        throw 'Wrong paused outcome'
+    }
+    if ($PSBoundParameters.ContainsKey('replay') -and
+        (!$replay -or $replay.id -cne 'replay' -or $replay.ok -isnot [bool] -or $replay.ok -or
+         $replay.error -cne $first.error)) { throw 'Wrong replay outcome' }
+}
+
 function Test-Queue {
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
     $listener.Start()
@@ -141,11 +152,12 @@ function Test-Queue {
         }
         $request = $payload | ConvertTo-Json -Compress
         $response = [LabSocket]::Send($name, $fixture.localSecret, $request).GetAwaiter().GetResult() | ConvertFrom-Json
-        if ($response.id -ne 'first' -or $response.ok -ne $false -or $listener.Pending()) {
+        if ($listener.Pending()) {
             throw 'Paused job acknowledged or sent'
         }
         $jobs = @(Get-PrintJob -PrinterName $queue)
         if ($jobs.Count -ne 1 -or $jobs[0].DocumentName -notlike 'GourmelyPrint *') { throw 'Expected one paused job' }
+        Assert-PausedOutcome $response $jobs[0].ID
         Record 'One waiting document, no positive acknowledgement'
         Restart-Service Spooler -ErrorAction Stop
         Check-Health '0.1.8'
@@ -165,7 +177,8 @@ function Test-Queue {
         $payload.id = 'replay'
         $replay = [LabSocket]::Send($name, $fixture.localSecret, ($payload | ConvertTo-Json -Compress)).GetAwaiter().GetResult() | ConvertFrom-Json
         Start-Sleep -Seconds 5
-        if ($replay.id -ne 'replay' -or $replay.ok -ne $false -or $listener.Pending() -or
+        Assert-PausedOutcome $response $jobs[0].ID $replay
+        if ($listener.Pending() -or
             @(Get-PrintJob -PrinterName $queue).Count -ne 0) { throw 'Duplicate output or unstable response' }
         Check-Health '0.1.8'
         $report.queue = 'one RAW payload; no duplicate in observed interval'

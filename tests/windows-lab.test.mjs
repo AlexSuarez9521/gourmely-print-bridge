@@ -68,6 +68,32 @@ test('transport client compiles and the parsed health check rejects drift on rep
     $healthFixture.relay.paired = $false
     try { Check-Health '0.1.8'; throw 'missed unpair' }
     catch { if ($_.Exception.Message -ne 'Unexpected version, pairing or ledger') { throw } }
+    $healthFixture.relay.paired = 'false'
+    try { Check-Health '0.1.8'; throw 'missed nonboolean pairing' }
+    catch { if ($_.Exception.Message -ne 'Unexpected version, pairing or ledger') { throw } }
+    exit 0
+  `], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('replay must return the recorded unconfirmed outcome for that exact paused job', () => {
+  const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', `
+    $ErrorActionPreference = 'Stop'
+    $e = $t = $null
+    $tree = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path ops/windows-lab.ps1), [ref]$t, [ref]$e)
+    $function = $tree.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Assert-PausedOutcome' }, $false)
+    if (!$function) { throw 'No check for job identity and exact stored outcome' }
+    . ([scriptblock]::Create($function.Extent.Text))
+    $first = @{id='first'; ok=$false; error='Windows no confirmó la impresión del trabajo 7. Revisa el papel y la cola antes de volver a imprimir. No se reenvió.'}
+    $replay = @{id='replay'; ok=$false; error=$first.error}
+    Assert-PausedOutcome $first 7 $replay
+    try { Assert-PausedOutcome $first 70 $replay; throw 'wrong job accepted' }
+    catch { if ($_.Exception.Message -ne 'Wrong paused outcome') { throw } }
+    foreach ($errorText in @('print intent ID conflicts with prior payload', 'local print intent ledger unavailable', '')) {
+      $replay.error = $errorText
+      try { Assert-PausedOutcome $first 7 $replay; throw 'mismatched replay accepted' }
+      catch { if ($_.Exception.Message -ne 'Wrong replay outcome') { throw } }
+    }
     exit 0
   `], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
