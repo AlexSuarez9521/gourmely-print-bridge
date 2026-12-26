@@ -1165,7 +1165,7 @@ async fn print_worker_with(
 ) {
     let printed = AtomicU64::new(0);
     let failed = AtomicU64::new(0);
-    let mut unsent: Option<QueuedJob> = None;
+    let mut unsent = std::collections::HashMap::<String, QueuedJob>::new();
 
     while let Some(queued) = rx.recv().await {
         if queued.generation != handle.generation() {
@@ -1176,10 +1176,8 @@ async fn print_worker_with(
         // A durable Claimed line alone never permits a retry. Consume the
         // live proof only on an exact server replay including destination,
         // bytes, copy count and socket epoch, not a queued duplicate.
-        let retry = unsent
-            .as_ref()
-            .is_some_and(|prior| prior.job.job_id == job_id)
-            && unsent.take().as_ref() == Some(&queued);
+        unsent.retain(|_, prior| prior.generation == queued.generation);
+        let retry = unsent.remove(&job_id).as_ref() == Some(&queued);
 
         // ── The order that matters (R8) ─────────────────────────────────
         // The claim is written and fsynced BEFORE a single byte reaches the
@@ -1227,13 +1225,29 @@ async fn print_worker_with(
                     Ok(Delivery::NotSubmitted) => {
                         // No terminal ack: only the server can tell if a job
                         // is still current after an extended outage.
-                        if handle.request_replay(queued.generation) {
-                            unsent = Some(QueuedJob {
-                                generation: queued.generation + 1,
-                                ..queued
-                            });
+                        if unsent.len() >= PRINT_QUEUE_DEPTH {
+                            (
+                                false,
+                                Some("No se envió: se agotó la cola de recuperación.".into()),
+                            )
+                        } else {
+                            if handle.request_replay(queued.generation) {
+                                // Only this worker can advance all proofs to a new
+                                // socket. A real re-pair fails the retain above.
+                                let next = queued.generation + 1;
+                                for prior in unsent.values_mut() {
+                                    prior.generation = next;
+                                }
+                                unsent.insert(
+                                    job_id,
+                                    QueuedJob {
+                                        generation: next,
+                                        ..queued
+                                    },
+                                );
+                            }
+                            continue;
                         }
-                        continue;
                     }
                     Err(e) => (false, Some(e)),
                 }
@@ -1854,6 +1868,76 @@ mod tests {
             "unpair left the old station socket live until the heartbeat timeout"
         );
         assert_eq!(handle.status().state, RelayState::Unpaired);
+    }
+
+    #[tokio::test]
+    async fn replay_keeps_distinct_unsent_jobs_until_a_real_pairing_change() {
+        let handle = RelayHandle {
+            settings: SettingsStore::in_memory(Settings::default()),
+            status: Arc::new(RwLock::new(RelayStatus::default())),
+            wake: Arc::new(Notify::new()),
+            pairing: watch::channel(0).0,
+        };
+        let ledger = JobLedger::open(temp_dir("two-unsent").join("ledger")).unwrap();
+        let (tx, rx) = mpsc::channel(8);
+        let (result_tx, mut results) = mpsc::unbounded_channel();
+        let outbound = Arc::new(StdMutex::new(None));
+        let calls = Arc::new(AtomicU64::new(0));
+        let count = calls.clone();
+        let worker = tokio::spawn(print_worker_with(
+            rx,
+            ledger,
+            outbound.clone(),
+            handle.clone(),
+            Arc::new(move |name, _, _| {
+                if name == "Denied" {
+                    return Err(BridgeError::SpoolerFailed("access denied".into()));
+                }
+                match count.fetch_add(1, Ordering::SeqCst) {
+                    0 | 1 | 4 => Err(BridgeError::NotSubmitted),
+                    _ => Ok(11),
+                }
+            }),
+        ));
+        let job = |name: &str| QueuedJob {
+            job: PrintJob {
+                job_id: name.into(),
+                role: String::new(),
+                kind: String::new(),
+                os_printer_name: Some(name.into()),
+                escpos_base64: BASE64.encode(name),
+                copies: 1,
+                order_id: None,
+            },
+            generation: handle.generation(),
+            default_printer: None,
+        };
+        for name in ["A", "B"] {
+            let epoch = handle.generation();
+            tx.send(job(name)).await.unwrap();
+            assert!(wait_for(Duration::from_secs(2), || handle.generation() != epoch).await);
+        }
+        *outbound.lock().unwrap() = Some((handle.generation(), result_tx.clone()));
+        for name in ["Denied", "A", "B", "A"] {
+            tx.send(job(name)).await.unwrap();
+        }
+        for expected in [false, true, true, true] {
+            let line = tokio::time::timeout(Duration::from_secs(2), results.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(line.contains(&format!("\"ok\":{expected}")), "{line}");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+        tx.send(job("C")).await.unwrap();
+        assert!(wait_for(Duration::from_secs(2), || handle.generation() == 3).await);
+        handle.reconnect();
+        *outbound.lock().unwrap() = Some((handle.generation(), result_tx));
+        tx.send(job("C")).await.unwrap();
+        drop(tx);
+        worker.await.unwrap();
+        assert!(results.try_recv().unwrap().contains("\"ok\":false"));
+        assert_eq!(calls.load(Ordering::SeqCst), 5);
     }
 
     #[tokio::test]

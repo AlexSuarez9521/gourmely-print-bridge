@@ -81,6 +81,9 @@ pub(crate) fn print_if_current(
         windows::print(printer_name, bytes, current, relay).map_err(|failure| match failure {
             Failure::Missing => BridgeError::PrinterNotFound(printer_name.to_owned()),
             Failure::Changed => BridgeError::SpoolerFailed("La estación cambió antes del envío.".into()),
+            Failure::Rejected(code) => BridgeError::SpoolerFailed(format!(
+                "Windows rechazó el trabajo ({code}). Revisa los permisos y el soporte RAW de la impresora."
+            )),
             Failure::Unavailable => BridgeError::NotSubmitted,
             Failure::Unconfirmed(id) => BridgeError::SpoolerFailed(format!(
                 "Windows no confirmó la impresión del trabajo {id}. Revisa el papel y la cola antes de volver a imprimir. No se reenvió."
