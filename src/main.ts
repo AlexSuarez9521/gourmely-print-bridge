@@ -341,20 +341,26 @@ async function refreshPrinterList() {
       const btn = document.createElement('button');
       btn.className = 'btn-primary';
       btn.textContent = 'Imprimir prueba';
-      btn.addEventListener('click', () => testPrint(name, btn));
+      const warning = document.createElement('li');
+      warning.setAttribute('role', 'alert');
+      warning.className = 'printer-empty';
+      warning.hidden = true;
+      btn.addEventListener('click', () => testPrint(name, btn, warning));
       li.appendChild(span);
       li.appendChild(btn);
-      list.appendChild(li);
+      list.append(li, warning);
     }
   } catch (e) {
     const error = document.createElement('li');
     error.className = 'printer-empty';
     error.textContent = `Error: ${String(e)}`;
     list.replaceChildren(error);
+    setTimeout(refreshPrinterList, TICK_MS);
   }
 }
 
-async function testPrint(printer: string, btn: HTMLButtonElement) {
+async function testPrint(printer: string, btn: HTMLButtonElement, warning: HTMLElement) {
+  warning.hidden = true;
   const original = btn.textContent;
   btn.disabled = true;
   btn.textContent = 'Enviando…';
@@ -366,12 +372,10 @@ async function testPrint(printer: string, btn: HTMLButtonElement) {
       btn.disabled = false;
     }, 2000);
   } catch (e) {
-    btn.textContent = '✗ Falló';
+    warning.textContent = String(e);
+    warning.hidden = false;
+    btn.textContent = original;
     btn.disabled = false;
-    console.error('test print failed', e);
-    setTimeout(() => {
-      btn.textContent = original;
-    }, 3000);
   }
 }
 

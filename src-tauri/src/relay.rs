@@ -1199,6 +1199,14 @@ async fn print_worker(
             handle.mutate(|s| {
                 s.jobs_printed = printed.load(Ordering::Relaxed);
                 s.jobs_failed = failed.load(Ordering::Relaxed);
+                // The station panel already displays last_error. Never mask a
+                // transport failure, expose a payload or report a prior pairing.
+                #[cfg(windows)]
+                if !ok && s.state == RelayState::Connected && queued.generation == handle.generation() {
+                    s.last_error = Some(
+                        "Hay una impresión sin confirmar. Revisa el papel y la cola de Windows antes de volver a imprimir.".into()
+                    );
+                }
             });
         }
 
@@ -1252,7 +1260,8 @@ async fn deliver(
                     "La estación cambió antes de enviar el trabajo a la impresora.".to_string(),
                 );
             }
-            printer::print_raw(&name, &bytes).map_err(|e| e.to_string())?;
+            printer::print_if_current(&name, &bytes, || *pairing.borrow() == generation, true)
+                .map_err(|e| e.to_string())?;
         }
         Ok::<(), String>(())
     })
