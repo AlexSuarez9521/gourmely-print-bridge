@@ -1,0 +1,45 @@
+name: Windows upgrade and queue lab
+on:
+  push:
+    branches: [lab/windows]
+
+permissions:
+  contents: read
+
+jobs:
+  rehearsal:
+    if: github.repository == 'AlexSuarez9521/gourmely-print-bridge'
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check lab boundaries
+        run: node --test tests/windows-lab.test.mjs
+      - run: npm ci
+      - run: npm run test:version
+      - run: npm run test:certificate
+      - name: Build disposable MSI without signing or updater artifacts
+        shell: pwsh
+        run: |
+          $config = Join-Path $env:RUNNER_TEMP lab.json
+          '{"bundle":{"createUpdaterArtifacts":false}}' | Set-Content $config -Encoding utf8NoBOM
+          npm run tauri -- build --bundles msi --config "$config"
+      - name: Install, exercise virtual queue and roll back
+        shell: pwsh
+        env:
+          LAB_ENVIRONMENT: ${{ runner.environment }}
+        run: ./ops/windows-lab.ps1
+      - name: Keep only the allowlisted summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-rehearsal
+          path: lab-results/summary.json
+          if-no-files-found: warn
+          retention-days: 7
