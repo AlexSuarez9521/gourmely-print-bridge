@@ -48,6 +48,10 @@ struct Record {
     intent_id: String,
     fingerprint: String,
     outcome: Option<Outcome>,
+    // Proof of no write is valid only in this live ledger. A crash or
+    // downgrade still sees an interrupted claim, never a printable ticket.
+    #[serde(skip)]
+    unsent: bool,
 }
 
 struct Inner {
@@ -107,12 +111,14 @@ impl LocalJobLedger {
             ));
         }
         let mut inner = self.inner()?;
-        if let Some(record) = inner.seen.get(intent_id) {
+        let can_retry = !inner.blocked;
+        if let Some(record) = inner.seen.get_mut(intent_id) {
             if record.fingerprint != fingerprint {
                 return Ok(Claim::Conflict);
             }
             return Ok(match &record.outcome {
                 Some(outcome) => Claim::Done(outcome.clone()),
+                None if can_retry && std::mem::take(&mut record.unsent) => Claim::Fresh,
                 None => Claim::Interrupted,
             });
         }
@@ -121,11 +127,25 @@ impl LocalJobLedger {
             intent_id: intent_id.into(),
             fingerprint: fingerprint.into(),
             outcome: None,
+            unsent: false,
         };
         append(&mut inner, &record, &self.available)?;
         inner.seen.insert(intent_id.into(), record);
         compact_best_effort(&mut inner, &self.path, &self.available)?;
         Ok(Claim::Fresh)
+    }
+
+    /// Called only by the owner of a Fresh claim before any possible write.
+    /// The same mutex guards both granting and consuming the one-shot retry.
+    pub(crate) fn defer_unsent(&self, intent_id: &str) -> BridgeResult<()> {
+        let mut inner = self.inner()?;
+        let record = inner
+            .seen
+            .get_mut(intent_id)
+            .filter(|record| record.outcome.is_none())
+            .ok_or_else(|| BridgeError::BadRequest("no active print intent".into()))?;
+        record.unsent = true;
+        Ok(())
     }
 
     pub fn finish(&self, intent_id: &str, outcome: Outcome) -> BridgeResult<()> {

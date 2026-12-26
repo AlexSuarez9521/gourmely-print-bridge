@@ -21,21 +21,32 @@ fn run<T>(
 ) -> Result<u32, Failure> {
     // Leave headroom under the local client's 8 s timeout. Windows calls
     // themselves are synchronous and may take longer than this sleep budget.
-    let mut retries = if relay { 120 } else { 16 };
+    let budget = Duration::from_secs(if relay { 60 } else { 5 });
+    let deadline = std::time::Instant::now() + budget;
+    let step = Duration::from_millis(250);
+    let mut remaining = budget;
     let mut job = loop {
         if !current() {
             return Err(Failure::Changed);
         }
+        if std::time::Instant::now() >= deadline {
+            return Err(Failure::Unavailable);
+        }
         match open() {
-            Err(Failure::Unavailable) if retries > 0 => {
-                retries -= 1;
-                wait(Duration::from_millis(250));
+            Err(Failure::Unavailable) if remaining >= step => {
+                remaining -= step;
+                wait(step.min(deadline.saturating_duration_since(std::time::Instant::now())));
             }
             result => break result?,
         }
     };
     if !current() {
         return Err(Failure::Changed);
+    }
+    // An open call itself can block. Never start writing after abandoning
+    // the preparation window, even if the handle eventually became valid.
+    if std::time::Instant::now() >= deadline {
+        return Err(Failure::Unavailable);
     }
     let id = write(&mut job)?;
     for attempt in 0..=20 {
@@ -280,6 +291,32 @@ pub(crate) mod windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restart_beyond_original_wait_budgets_submits_once() {
+        for (relay, ready_ms) in [(false, 4250u128), (true, 30250)] {
+            let elapsed = std::cell::Cell::new(0u128);
+            let mut writes = 0;
+            let result = run(
+                relay,
+                || {
+                    if elapsed.get() >= ready_ms {
+                        Ok(())
+                    } else {
+                        Err(Failure::Unavailable)
+                    }
+                },
+                |_| {
+                    writes += 1;
+                    Ok(11)
+                },
+                |_, _| Some(0x80),
+                || true,
+                |d| elapsed.set(elapsed.get() + d.as_millis()),
+            );
+            assert_eq!((result, writes), (Ok(11), 1));
+        }
+    }
 
     #[test]
     fn only_positive_windows_evidence_acknowledges_a_job() {

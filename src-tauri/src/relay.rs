@@ -119,7 +119,7 @@ const EV_STATION_HELLO: &str = "station-hello";
 
 /// A job as it comes off the wire. Field names are the server's
 /// (`printJobPayload` in `realtime/socket.ts`); do not "tidy" them.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct PrintJob {
     #[serde(rename = "jobId")]
     pub job_id: String,
@@ -338,6 +338,22 @@ impl RelayHandle {
         self.wake.notify_one();
     }
 
+    // Fence queued frames from the old socket before asking the server to
+    // replay still-eligible jobs. Never carry proof across an actual re-pair.
+    fn request_replay(&self, generation: u64) -> bool {
+        let changed = self.pairing.send_if_modified(|epoch| {
+            if *epoch != generation {
+                return false;
+            }
+            *epoch += 1;
+            true
+        });
+        if changed {
+            self.wake.notify_one();
+        }
+        changed
+    }
+
     fn generation(&self) -> u64 {
         *self.pairing.borrow()
     }
@@ -454,6 +470,7 @@ enum Ended {
 /// Outgoing text frames, from anywhere in the process to the live socket.
 type Outbound = (u64, mpsc::UnboundedSender<String>);
 
+#[derive(PartialEq, Eq)]
 struct QueuedJob {
     job: PrintJob,
     generation: u64,
@@ -1115,6 +1132,8 @@ where
     }
 }
 
+type PrintCopy = Arc<dyn Fn(&str, &[u8], &dyn Fn() -> bool) -> BridgeResult<u32> + Send + Sync>;
+
 /// The single consumer of the print queue.
 ///
 /// One task, so tickets reach the spooler in the order the server sent them —
@@ -1122,26 +1141,51 @@ where
 /// kitchen mistake. It owns the ledger outright, which is what keeps "claim
 /// then print" free of locking games.
 async fn print_worker(
+    rx: mpsc::Receiver<QueuedJob>,
+    ledger: JobLedger,
+    outbound: Arc<StdMutex<Option<Outbound>>>,
+    handle: RelayHandle,
+) {
+    print_worker_with(
+        rx,
+        ledger,
+        outbound,
+        handle,
+        Arc::new(|name, bytes, current| printer::print_if_current(name, bytes, current, true)),
+    )
+    .await;
+}
+
+async fn print_worker_with(
     mut rx: mpsc::Receiver<QueuedJob>,
     mut ledger: JobLedger,
     outbound: Arc<StdMutex<Option<Outbound>>>,
     handle: RelayHandle,
+    print: PrintCopy,
 ) {
     let printed = AtomicU64::new(0);
     let failed = AtomicU64::new(0);
+    let mut unsent: Option<QueuedJob> = None;
 
     while let Some(queued) = rx.recv().await {
         if queued.generation != handle.generation() {
             tracing::warn!(job_id = %queued.job.job_id, "discarding job from an old pairing");
             continue;
         }
-        let job = queued.job;
-        let job_id = job.job_id.clone();
+        let job_id = queued.job.job_id.clone();
+        // A durable Claimed line alone never permits a retry. Consume the
+        // live proof only on an exact server replay including destination,
+        // bytes, copy count and socket epoch, not a queued duplicate.
+        let retry = unsent
+            .as_ref()
+            .is_some_and(|prior| prior.job.job_id == job_id)
+            && unsent.take().as_ref() == Some(&queued);
 
         // ── The order that matters (R8) ─────────────────────────────────
         // The claim is written and fsynced BEFORE a single byte reaches the
         // spooler. See `job_ledger` for why this way round.
         let claim = match ledger.claim(&job_id) {
+            Ok(Claim::Interrupted) if retry => Claim::Fresh,
             Ok(c) => c,
             Err(e) => {
                 // We cannot prove this job has not printed already, so we do
@@ -1178,8 +1222,19 @@ async fn print_worker(
                 Some("La estación cambió antes de enviar el trabajo a la impresora.".into()),
             ),
             Claim::Fresh => {
-                match deliver(&handle, job, queued.default_printer, queued.generation).await {
-                    Ok(()) => (true, None),
+                match deliver(&handle, &queued, Arc::clone(&print)).await {
+                    Ok(Delivery::Printed) => (true, None),
+                    Ok(Delivery::NotSubmitted) => {
+                        // No terminal ack: only the server can tell if a job
+                        // is still current after an extended outage.
+                        if handle.request_replay(queued.generation) {
+                            unsent = Some(QueuedJob {
+                                generation: queued.generation + 1,
+                                ..queued
+                            });
+                        }
+                        continue;
+                    }
                     Err(e) => (false, Some(e)),
                 }
             }
@@ -1214,6 +1269,11 @@ async fn print_worker(
     }
 }
 
+enum Delivery {
+    Printed,
+    NotSubmitted,
+}
+
 /// Resolves the printer, decodes the bytes and hands them to the spooler.
 ///
 /// Runs on a blocking thread: the spooler call is synchronous and can sit for
@@ -1221,17 +1281,18 @@ async fn print_worker(
 /// take the socket down with it.
 async fn deliver(
     handle: &RelayHandle,
-    job: PrintJob,
-    default_printer: Option<String>,
-    generation: u64,
-) -> Result<(), String> {
+    queued: &QueuedJob,
+    print: PrintCopy,
+) -> Result<Delivery, String> {
+    let job = &queued.job;
+    let generation = queued.generation;
     let target = job
         .os_printer_name
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .or(default_printer)
+        .or_else(|| queued.default_printer.clone())
         .ok_or_else(|| {
             "El trabajo no trae nombre de impresora y esta estación no tiene una por defecto."
                 .to_string()
@@ -1250,8 +1311,8 @@ async fn deliver(
     let copies = job.copies.clamp(1, 10);
     let name = target.clone();
     let pairing = handle.pairing.clone();
-    tokio::task::spawn_blocking(move || {
-        for _ in 0..copies {
+    let delivery = tokio::task::spawn_blocking(move || {
+        for copy in 0..copies {
             // spawn_blocking can wait in Tokio's pool after the async caller
             // checked the epoch. A job not yet in the spooler is still safe
             // to cancel; an already-running spooler call is uncertain.
@@ -1260,16 +1321,25 @@ async fn deliver(
                     "La estación cambió antes de enviar el trabajo a la impresora.".to_string(),
                 );
             }
-            printer::print_if_current(&name, &bytes, || *pairing.borrow() == generation, true)
-                .map_err(|e| e.to_string())?;
+            match print(&name, &bytes, &|| *pairing.borrow() == generation) {
+                Ok(_) => {}
+                Err(BridgeError::NotSubmitted) if copy == 0 => return Ok(Delivery::NotSubmitted),
+                Err(BridgeError::NotSubmitted) => return Err(
+                    "Ya se enviaron copias. Revisa el papel y la cola antes de volver a imprimir."
+                        .into(),
+                ),
+                Err(error) => return Err(error.to_string()),
+            }
         }
-        Ok::<(), String>(())
+        Ok(Delivery::Printed)
     })
     .await
     .map_err(|e| format!("la tarea de impresión no terminó: {e}"))??;
 
-    tracing::info!(job_id = %job.job_id, printer = %target, copies, "printed");
-    Ok(())
+    if matches!(delivery, Delivery::Printed) {
+        tracing::info!(job_id = %job.job_id, printer = %target, copies, "printed");
+    }
+    Ok(delivery)
 }
 
 /// Sends `print-result`. Best-effort by design: a lost ack leaves the job
@@ -1784,6 +1854,82 @@ mod tests {
             "unpair left the old station socket live until the heartbeat timeout"
         );
         assert_eq!(handle.status().state, RelayState::Unpaired);
+    }
+
+    #[tokio::test]
+    async fn only_before_the_first_copy_can_the_server_replay_after_an_outage() {
+        for prior_copy in [false, true] {
+            let handle = RelayHandle {
+                settings: SettingsStore::in_memory(Settings::default()),
+                status: Arc::new(RwLock::new(RelayStatus::default())),
+                wake: Arc::new(Notify::new()),
+                pairing: watch::channel(0).0,
+            };
+            let path = temp_dir("unsent-replay").join("print-jobs.jsonl");
+            let ledger = JobLedger::open(&path).unwrap();
+            let (tx, rx) = mpsc::channel(4);
+            let calls = Arc::new(AtomicU64::new(0));
+            let count = Arc::clone(&calls);
+            let (result_tx, mut results) = mpsc::unbounded_channel();
+            let outbound = Arc::new(StdMutex::new(Some((0, result_tx.clone()))));
+            let worker = tokio::spawn(print_worker_with(
+                rx,
+                ledger,
+                outbound.clone(),
+                handle.clone(),
+                Arc::new(move |_, _, _| {
+                    if count.fetch_add(1, Ordering::SeqCst) == u64::from(prior_copy) {
+                        Err(BridgeError::NotSubmitted)
+                    } else {
+                        Ok(11)
+                    }
+                }),
+            ));
+            let job = |generation| QueuedJob {
+                job: PrintJob {
+                    job_id: "same".into(),
+                    role: String::new(),
+                    kind: String::new(),
+                    os_printer_name: Some("Fake".into()),
+                    escpos_base64: BASE64.encode(b"ticket"),
+                    copies: if prior_copy { 2 } else { 1 },
+                    order_id: None,
+                },
+                generation,
+                default_printer: None,
+            };
+            tx.send(job(0)).await.unwrap();
+            assert!(
+                wait_for(Duration::from_secs(2), || handle.generation() != 0
+                    || !results.is_empty())
+                .await
+            );
+            if !prior_copy {
+                assert!(
+                    results.try_recv().is_err(),
+                    "server received a terminal result for an unsent ticket"
+                );
+                assert_eq!(handle.generation(), 1);
+                *outbound.lock().unwrap() = Some((1, result_tx));
+                tx.send(job(0)).await.unwrap(); // already queued on the previous socket
+            }
+            tx.send(job(handle.generation())).await.unwrap();
+            tx.send(job(handle.generation())).await.unwrap();
+            drop(tx);
+            worker.await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            let expected = if prior_copy {
+                "\"ok\":false"
+            } else {
+                "\"ok\":true"
+            };
+            assert!(results.try_recv().unwrap().contains(expected));
+            assert!(results.try_recv().unwrap().contains(expected));
+            let mut ledger = JobLedger::open(path).unwrap();
+            assert!(
+                matches!(ledger.claim("same").unwrap(), Claim::AlreadyDone {ok,..} if ok != prior_copy)
+            );
+        }
     }
 
     #[tokio::test]

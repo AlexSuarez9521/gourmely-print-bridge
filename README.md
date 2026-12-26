@@ -86,12 +86,26 @@ successful job before it is observed. Check the paper and Windows queue
 before requesting another copy: a waiting job can still come out later.
 
 If the Spooler restarts, the bridge retries preparation **only before the
-first write**, checking the pairing again. The wait budget is 4 seconds
-for local requests and 30 seconds for the serial relay worker. Once bytes
-might have been sent, it can reopen a handle to check status for another
-2 seconds, never to send again. These budgets bound sleeps, not blocking
-Windows calls. Longer outages require operator attention. The bridge
-does not empty Windows queues or reconstruct requests lost by Windows.
+first write**. It checks the pairing again before sending. Preparation has
+5 seconds for a local request and 60 seconds for a relay job. Status checks
+can add 2 seconds. That leaves 1 second of the local client's 8-second
+timeout for other work. Waiting for a worker and blocking Windows calls
+can still cause a timeout. A timeout does not prove the ticket was unsent.
+
+If preparation times out **without a write**, the claim stays on disk:
+
+- Local requests return an error. Only another request with the same
+  `printIntentId`, printer and bytes can resume that claim. The bridge
+  does not schedule a late print of its own.
+- Before the first relay copy, the bridge reconnects without acknowledging
+  the job. It discards frames from the old connection. Only a matching
+  replay from the server can resume the claim. Jobs that expire or are
+  superseded before replay require operator attention.
+
+This proof of no write lives only in memory. After a bridge restart or
+downgrade, an unfinished claim requires manual inspection. If any copy
+might have been sent, the bridge can reopen the queue to check status,
+never to send again. It cannot reconstruct tickets lost by Windows.
 
 The existing `ok: false` response carries the warning in Spanish. The
 relay records a negative acknowledgement, not proof the job never

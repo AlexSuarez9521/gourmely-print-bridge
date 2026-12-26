@@ -677,6 +677,12 @@ fn print_with_intent(
                     job_id,
                     error: None,
                 },
+                Err(BridgeError::NotSubmitted) => {
+                    if let Err(error) = ledger.defer_unsent(&intent_id) {
+                        return WsResponse::err(request_id, error.to_string());
+                    }
+                    return WsResponse::err(request_id, BridgeError::NotSubmitted.to_string());
+                }
                 Err(error) => Outcome {
                     job_id: 0,
                     error: Some(error.to_string()),
@@ -911,6 +917,47 @@ mod tests {
             }
         });
         (server, url)
+    }
+
+    #[test]
+    fn only_a_proven_unsent_local_intent_can_be_requested_again() {
+        let path = std::env::temp_dir()
+            .join(format!("local-unsent-{}", uuid::Uuid::new_v4()))
+            .join("intents.jsonl");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&calls);
+        let state = ServerState {
+            started_at: Instant::now(),
+            version: "test",
+            settings: SettingsStore::in_memory(Settings::default()),
+            relay: None,
+            local_ledger: Arc::new(LocalLedgerManager::from_ledger(Some(Arc::new(
+                LocalJobLedger::open(&path).unwrap(),
+            )))),
+            print_raw: Arc::new(move |_, _| match count.fetch_add(1, Ordering::SeqCst) {
+                0 => Err(BridgeError::NotSubmitted),
+                1 => Ok(11),
+                _ => Err(BridgeError::SpoolerFailed("ambiguous".into())),
+            }),
+            print_slots: Arc::new(Semaphore::new(MAX_ACTIVE_LOCAL_PRINTS)),
+        };
+        let print = |intent: &str, bytes: &[u8]| {
+            serde_json::to_value(print_with_intent(
+                &state,
+                "request".into(),
+                "Fake".into(),
+                bytes,
+                intent.into(),
+            ))
+            .unwrap()
+        };
+        assert_eq!(print("same", b"ticket")["ok"], false);
+        assert_eq!(print("same", b"changed")["ok"], false);
+        assert_eq!(print("same", b"ticket")["jobId"], 11);
+        assert_eq!(print("same", b"ticket")["jobId"], 11);
+        assert_eq!(print("unknown", b"ticket")["ok"], false);
+        assert_eq!(print("unknown", b"ticket")["ok"], false);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
     }
 
     #[tokio::test]

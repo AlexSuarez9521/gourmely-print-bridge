@@ -9,6 +9,11 @@ pub enum BridgeError {
     #[cfg_attr(not(windows), error("print spooler call failed: {0}"))]
     SpoolerFailed(String),
 
+    /// Preparation stopped before the first possible write. A failed or
+    /// partial WritePrinter must never produce this result.
+    #[error("No se envió el ticket. Revisa el servicio de impresión de Windows.")]
+    NotSubmitted,
+
     #[error("invalid request: {0}")]
     BadRequest(String),
 
