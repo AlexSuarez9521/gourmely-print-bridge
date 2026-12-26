@@ -1,6 +1,6 @@
 # Disposable Windows lab
 
-This branch is not releasable. A push to `lab/windows` on the upstream repository starts the workflow. Only the owner or authorized lead may publish it. Its parent must be the exact release candidate, not the spooler-only patch. Run normal CI separately on that parent. No tag, release, signing credentials, installer artifact, production account or real printer is needed.
+This branch is not releasable. A push to `lab/windows` on the upstream repository starts the workflow. Only the owner or authorized lead may publish it. Check `git diff --name-only release/v0.1.8 lab/windows` before launch. Only this document, the lab workflow, script and test may differ; corrections can be cherry-picked, so do not use ancestry as proof. Run normal CI separately on the exact release branch. No tag, release, signing credentials, installer artifact, production account or real printer is needed.
 
 The job builds a temporary MSI without updater signatures. It compares the published 0.1.7 asset with the digest in that release's API response (transport integrity, not independent publisher authentication). It needs an unused worker, the Generic / Text Only driver, a functioning Spooler and the original installed executable path. It installs 0.1.7, upgrades in place and removes only its test candidate before reinstalling 0.1.7. A five-minute rollback is a failure. The test ends the disposable processes; it does not rehearse operator interaction or a graceful tray exit.
 
