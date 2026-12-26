@@ -1,18 +1,14 @@
-//! Printer access via the `printers` crate.
-//!
-//! Wraps the OS print spooler (Windows Print Spooler on Windows,
-//! CUPS on macOS/Linux) so this module stays small and any future
-//! macOS/Linux port works without ifdef'ing every call.
-//!
-//! For Windows we send the bytes with the `RAW` datatype — i.e. no
-//! spooler-side translation, the bytes hit the wire exactly as we
-//! emit them, which is what ESC/POS requires.
+//! RAW printing via Winspool on Windows and the printers crate on Unix.
+//! Both paths keep the debug-only file sink and the existing wire contract.
 
 use std::path::PathBuf;
 
 use crate::error::{BridgeError, BridgeResult};
+#[cfg(not(windows))]
 use printers::common::base::job::PrinterJobOptions;
+#[cfg(not(windows))]
 use printers::common::base::printer::Printer;
+#[cfg(not(windows))]
 use printers::common::converters::Converter;
 
 /// Env var that redirects every print job to a file instead of the spooler.
@@ -43,6 +39,16 @@ fn sink_dir() -> Option<PathBuf> {
 
 /// Returns the printable names of every printer registered on this
 /// machine.
+#[cfg(windows)]
+pub fn list() -> BridgeResult<Vec<String>> {
+    crate::spooler::windows::list().map_err(|_| {
+        BridgeError::SpoolerFailed(
+            "Windows no pudo consultar las impresoras. Revisa el servicio de impresión.".into(),
+        )
+    })
+}
+
+#[cfg(not(windows))]
 pub fn list() -> BridgeResult<Vec<String>> {
     let printers = printers::get_printers();
     Ok(printers.into_iter().map(|p| p.name).collect())
@@ -51,9 +57,47 @@ pub fn list() -> BridgeResult<Vec<String>> {
 /// Sends `bytes` to `printer_name` as a RAW print job. Returns the print
 /// job id (or 0 if the underlying API doesn't expose one).
 pub fn print_raw(printer_name: &str, bytes: &[u8]) -> BridgeResult<u32> {
+    print_if_current(printer_name, bytes, || true, false)
+}
+
+/// The relay must recheck the pairing when a queue becomes available again.
+pub(crate) fn print_if_current(
+    printer_name: &str,
+    bytes: &[u8],
+    current: impl Fn() -> bool,
+    relay: bool,
+) -> BridgeResult<u32> {
+    if !current() {
+        return Err(BridgeError::SpoolerFailed(
+            "La estación cambió antes del envío.".into(),
+        ));
+    }
     if let Some(dir) = sink_dir() {
         return print_to_sink(&dir, printer_name, bytes);
     }
+    #[cfg(windows)]
+    {
+        use crate::spooler::{windows, Failure};
+        windows::print(printer_name, bytes, current, relay).map_err(|failure| match failure {
+            Failure::Missing => BridgeError::PrinterNotFound(printer_name.to_owned()),
+            Failure::Changed => BridgeError::SpoolerFailed("La estación cambió antes del envío.".into()),
+            Failure::Unavailable => BridgeError::SpoolerFailed(
+                "No se pudo enviar el ticket. Revisa el servicio de impresión de Windows.".into(),
+            ),
+            Failure::Unconfirmed(id) => BridgeError::SpoolerFailed(format!(
+                "Windows no confirmó la impresión del trabajo {id}. Revisa el papel y la cola antes de volver a imprimir. No se reenvió."
+            )),
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = relay;
+        print_native(printer_name, bytes)
+    }
+}
+
+#[cfg(not(windows))]
+fn print_native(printer_name: &str, bytes: &[u8]) -> BridgeResult<u32> {
     let printer = find_printer(printer_name)?;
     // RAW (no-conversion) datatype is what ESC/POS thermal printers need;
     // the spooler must pass bytes through untouched.
@@ -65,11 +109,11 @@ pub fn print_raw(printer_name: &str, bytes: &[u8]) -> BridgeResult<u32> {
     printer
         .print(bytes, opts)
         .map_err(|e| BridgeError::SpoolerFailed(format!("{e:?}")))?;
-    // `printers` crate doesn't expose the spooler job id; surface 0 so
-    // the wire response shape stays consistent.
+    // Preserve the existing non-Windows response.
     Ok(0)
 }
 
+#[cfg(not(windows))]
 fn find_printer(name: &str) -> BridgeResult<Printer> {
     printers::get_printers()
         .into_iter()

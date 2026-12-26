@@ -28,6 +28,8 @@ pub mod pairing;
 pub mod printer;
 pub mod relay;
 pub mod server;
+#[cfg(any(windows, test))]
+mod spooler;
 pub mod tls_material;
 pub mod tray;
 #[cfg(windows)]
@@ -61,9 +63,14 @@ fn list_printers() -> Result<Vec<String>, String> {
 /// Tauri command: send a test ticket so the operator can verify a
 /// printer is alive without going through the POS web.
 #[tauri::command]
-fn test_print(printer_name: String) -> Result<u32, String> {
-    let bytes = printer::test_ticket_bytes();
-    printer::print_raw(&printer_name, &bytes).map_err(|e| e.to_string())
+async fn test_print(printer_name: String) -> Result<u32, String> {
+    tokio::task::spawn_blocking(move || {
+        printer::print_raw(&printer_name, &printer::test_ticket_bytes()).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|_| {
+        "No se pudo confirmar la prueba. Revisa el papel y la cola antes de repetirla.".to_string()
+    })?
 }
 
 /// Tauri command: enable or disable auto-start with Windows. Backed by

@@ -63,8 +63,48 @@ the socket open, so there is no port to forward and no static IP to buy.
   a vincular" instead of "sin conexión".
 - **No duplicate tickets.** The server re-delivers anything it did not get an
   ack for. The bridge writes the job id to disk **before** printing, so a crash
-  mid-print turns a silent duplicate into a visible "no salió" — see
+  mid-print leaves an unconfirmed result for manual inspection. See
   `src/job_ledger.rs`.
+
+## What Windows can confirm
+
+A Windows success means the queue reported `JOB_STATUS_PRINTED` for this
+specific document. It does **not** prove that the customer received paper.
+The bridge checks the byte count and page/document completion before it
+queries the job ID and unique document name. It ignores numeric status
+when the driver supplies a separate status string.
+
+| Queue | What the operator can rely on |
+| --- | --- |
+| USB or TCP/IP, monitor with TrueEndOfJob | Windows can report job completion. Check the device if the paper is missing. |
+| USB, network or shared printer without TrueEndOfJob | The monitor may report PRINTED as soon as it forwards the job. The connection type alone does not identify the monitor. Remote queue data can also be cached. |
+| File, PDF or virtual printer | A queue status concerns the virtual destination. It cannot confirm paper or guarantee support for RAW ESC/POS. |
+
+Queued, printing, COMPLETE alone, deleted, missing, contradictory or
+unreadable results never count as success. Fast drivers can remove a
+successful job before it is observed. Check the paper and Windows queue
+before requesting another copy: a waiting job can still come out later.
+
+If the Spooler restarts, the bridge retries preparation **only before the
+first write**, checking the pairing again. The wait budget is 4 seconds
+for local requests and 30 seconds for the serial relay worker. Once bytes
+might have been sent, it can reopen a handle to check status for another
+2 seconds, never to send again. These budgets bound sleeps, not blocking
+Windows calls. Longer outages require operator attention. The bridge
+does not empty Windows queues or reconstruct requests lost by Windows.
+
+The existing `ok: false` response carries the warning in Spanish. The
+relay records a negative acknowledgement, not proof the job never
+printed. The station panel shows an unconfirmed delivery while connected;
+the test button displays its error beside the printer. Replaying the same
+relay job ID or local `printIntentId` uses the existing durable ledger.
+Legacy requests without an intent ID have no deduplication across calls.
+Never retry an uncertain job with a fresh ID automatically.
+
+Microsoft: [job states and TrueEndOfJob](https://learn.microsoft.com/en-us/windows/win32/printdocs/job-info-1),
+[GetJob](https://learn.microsoft.com/en-us/windows/win32/printdocs/getjob),
+[remote queue caching](https://learn.microsoft.com/en-us/windows/win32/printdocs/openprinter),
+[local enumeration](https://learn.microsoft.com/en-us/windows/win32/printdocs/enumprinters).
 
 ## Who may print through the local socket
 

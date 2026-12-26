@@ -11,7 +11,7 @@ const csp = JSON.parse(
 async function openWithMockedTauri(
   browser: Browser,
   app: App,
-  scenario: 'printer-error' | 'update-version' | 'ledger-unavailable',
+  scenario: 'restart' | 'print-unknown' | 'printer-error' | 'update-version' | 'ledger-unavailable',
 ) {
   await browser.route('http://127.0.0.1:1420/', async (route) => {
     await route.fulfill({
@@ -28,10 +28,15 @@ async function openWithMockedTauri(
         __TAURI_INTERNALS__?: Record<string, unknown>;
         __TAURI_EVENT_PLUGIN_INTERNALS__?: Record<string, unknown>;
       };
+      let listings = 0;
       bridge.__bridgeXss = 0;
       bridge.__TAURI_INTERNALS__ = {
         invoke: async (command: string) => {
+          if (command === 'test_print' && scenario === 'print-unknown') {
+            throw 'Windows no confirmó la impresión. Revisa el papel y la cola antes de repetir la prueba.';
+          }
           if (command === 'list_printers') {
+            if (scenario === 'restart' && listings++ === 0) throw 'Servicio de impresión no disponible';
             if (scenario === 'printer-error') throw injectedHtml;
             return ['Thermal printer'];
           }
@@ -109,4 +114,20 @@ test('unavailable local intent ledger shows an actionable warning', async ({ app
   await openWithMockedTauri(browser, app, 'ledger-unavailable');
   await expect(browser.locator('#conn-status')).toContainText('ejecute la reparación como administrador');
   expect(await browser.evaluate(() => document.getElementById('status-dot')?.classList.contains('is-warn'))).toBe(true);
+});
+
+test('an uncertain test print warns the cashier before another attempt', async ({ app, browser, screen }) => {
+  await openWithMockedTauri(browser, app, 'print-unknown');
+  await screen.getByRole('tab', 'Impresoras').tap();
+  await screen.getByRole('button', 'Imprimir prueba').tap();
+  await expect(browser.locator('#printer-list [role="alert"]')).toContainText('Revisa el papel y la cola');
+  await expect(browser.locator('#printer-list button')).toHaveText('Imprimir prueba');
+});
+
+test('the printer list recovers after startup during a service restart', async ({ app, browser, screen }) => {
+  await openWithMockedTauri(browser, app, 'restart');
+  await screen.getByRole('tab', 'Impresoras').tap();
+  const list = browser.locator('#printer-list');
+  await expect(list).toContainText('Servicio de impresión no disponible');
+  await expect(list).toContainText('Thermal printer', { timeout: 8_000 });
 });

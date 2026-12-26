@@ -5,7 +5,8 @@ pub enum BridgeError {
     #[error("printer '{0}' not found on this system")]
     PrinterNotFound(String),
 
-    #[error("print spooler call failed: {0}")]
+    #[cfg_attr(windows, error("{0}"))]
+    #[cfg_attr(not(windows), error("print spooler call failed: {0}"))]
     SpoolerFailed(String),
 
     #[error("invalid request: {0}")]
