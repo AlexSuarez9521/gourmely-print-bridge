@@ -100,7 +100,11 @@ If preparation times out **without a write**, the claim stays on disk:
 - Before the first relay copy, the bridge reconnects without acknowledging
   the job. It discards frames from the old connection. Only a matching
   replay from the server can resume the claim. Jobs that expire or are
-  superseded before replay require operator attention.
+  superseded before replay require operator attention. Each waiting job
+  keeps its own proof across recovery reconnects, up to 256 jobs. A full
+  recovery queue fails the next unsent job explicitly. Re-pairing discards
+  the proofs. Access denials and unsupported RAW jobs fail immediately
+  instead of holding up the other printers.
 
 This proof of no write lives only in memory. After a bridge restart or
 downgrade, an unfinished claim requires manual inspection. If any copy

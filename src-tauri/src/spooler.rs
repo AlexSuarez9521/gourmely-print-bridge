@@ -6,9 +6,20 @@ use std::time::Duration;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Failure {
     Missing,
+    Rejected(u32),
     Unavailable,
     Changed,
     Unconfirmed(u32),
+}
+
+// Win32 codes: stale handle, broken pipe, service timeout/stopped,
+// retry requested or RPC server unavailable / call failed on restart.
+// Unknown errors, access denial and unsupported RAW are terminal.
+fn preparation_error(code: u32) -> Failure {
+    match code {
+        6 | 109 | 1053 | 1062 | 1237 | 1722 | 1726 | 1727 => Failure::Unavailable,
+        _ => Failure::Rejected(code),
+    }
 }
 
 fn run<T>(
@@ -69,7 +80,7 @@ fn run<T>(
 
 #[cfg(windows)]
 pub(crate) mod windows {
-    use super::{run, Failure};
+    use super::{preparation_error, run, Failure};
     use std::{mem::size_of, ptr};
     use windows_sys::Win32::{
         Foundation::{GetLastError, ERROR_INSUFFICIENT_BUFFER},
@@ -95,10 +106,11 @@ pub(crate) mod windows {
                     return Ok(Self(data));
                 }
                 // SAFETY: called immediately after the failed spooler API.
-                if unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER
-                    || needed <= len
-                    || needed > 16 * 1024 * 1024
-                {
+                let code = unsafe { GetLastError() };
+                if code != ERROR_INSUFFICIENT_BUFFER {
+                    return Err(preparation_error(code));
+                }
+                if needed <= len || needed > 16 * 1024 * 1024 {
                     break;
                 }
                 data.resize((needed as usize).div_ceil(size_of::<usize>()), 0);
@@ -189,7 +201,7 @@ pub(crate) mod windows {
         let mut handle = PRINTER_HANDLE::default();
         // SAFETY: name is NUL-terminated, handle is a valid output slot.
         if unsafe { OpenPrinterW(name.as_ptr(), &mut handle, ptr::null()) } == 0 {
-            return Err(Failure::Unavailable);
+            return Err(preparation_error(unsafe { GetLastError() }));
         }
         Ok(Queue {
             handle,
@@ -210,11 +222,11 @@ pub(crate) mod windows {
         unsafe {
             let id = StartDocPrinterW(queue.handle, 1, &info);
             if id == 0 {
-                return Err(Failure::Unavailable);
+                return Err(preparation_error(GetLastError()));
             }
             queue.active = Some(id);
             if StartPagePrinter(queue.handle) == 0 {
-                return Err(Failure::Unavailable);
+                return Err(preparation_error(GetLastError()));
             }
         }
         Ok(queue)
@@ -291,6 +303,25 @@ pub(crate) mod windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permanent_queue_errors_do_not_starve_the_next_printer() {
+        for code in [5, 1804, 99999] {
+            let mut waits = 0;
+            let result = run(
+                true,
+                || Err::<(), _>(preparation_error(code)),
+                |_| panic!("rejected"),
+                |_, _| None,
+                || true,
+                |_| waits += 1,
+            );
+            assert_eq!((result, waits), (Err(Failure::Rejected(code)), 0));
+        }
+        for code in [6, 1062, 1722, 1726] {
+            assert_eq!(preparation_error(code), Failure::Unavailable);
+        }
+    }
 
     #[test]
     fn restart_beyond_original_wait_budgets_submits_once() {
