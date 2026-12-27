@@ -45,7 +45,7 @@ public sealed class VirtualProbe : ServiceBase
         return Regex.IsMatch(expected, @"\AGmlyVirtual[0-9a-f]{32}\z") &&
             name == expected && port == expected && driver == "Generic / Text Only";
     }
-    public static string Marker(int index) { return "PRUEBA - NO PREPARAR " + index.ToString("00") + "\n"; }
+    public static string Marker(int index, string batch) { return "PRUEBA - NO PREPARAR " + index.ToString("00") + " " + batch + "\n"; }
     public static bool Positive(int flags) { return (flags & ~0x3000) == 0x80; }
 
     // Read-only lookups never return handles to the writer. Local aliases only.
@@ -73,7 +73,7 @@ public sealed class VirtualProbe : ServiceBase
         } finally { Marshal.FreeHGlobal(buf); }
     }
 
-    static void Exercise(string queue, StreamWriter output)
+    static void Exercise(string queue, StreamWriter output, string batch)
     {
         if (!Safe(queue, queue, queue, "Generic / Text Only")) throw new InvalidDataException();
         IntPtr h;
@@ -84,7 +84,7 @@ public sealed class VirtualProbe : ServiceBase
                 var jobs = new Dictionary<int, int>();
                 for (int i = 1; i <= 10; i++) {
                     CheckVirtual(h, queue);
-                    var bytes = Encoding.ASCII.GetBytes(Marker(i));
+                    var bytes = Encoding.ASCII.GetBytes(Marker(i, batch));
                     var doc = new Document { Title = queue + "-" + i, Type = "RAW" };
                     long before = timer.ElapsedMilliseconds;
                     int id = StartDocPrinter(h, 1, ref doc);
@@ -208,10 +208,15 @@ public sealed class VirtualProbe : ServiceBase
                     using (var output = new StreamWriter(stream, Encoding.ASCII)) {
                         output.AutoFlush = true;
                         output.WriteLine("ready " + Process.GetCurrentProcess().Id);
-                        if (stream.ReadByte() != 1) return;
+                        var nonce = new byte[16];
+                        for (int pos = 0; pos < nonce.Length;) {
+                            int n = stream.Read(nonce, pos, nonce.Length - pos);
+                            if (n == 0) return;
+                            pos += n;
+                        }
                         output.WriteLine("A " + Inspect(args[2]));
                         output.WriteLine("B " + Inspect(args[3]));
-                        Exercise(args[0], output);
+                        Exercise(args[0], output, BitConverter.ToString(nonce).Replace("-", ""));
                         output.WriteLine("end");
                     }
                 }

@@ -25,6 +25,14 @@ if ($QueueA -eq $QueueB -or $QueueA -eq $id -or $QueueB -eq $id -or
 function Test-Quiet([long]$Now, [long]$End, [long]$Last) {
     return $Now -lt 45000 -and $End -ge 0 -and $Last -ge 0 -and ($Now - [Math]::Max($Last,$End)) -ge 2000
 }
+function Assert-Peer($ClientPort,$ServerPort,$ServiceProcess) {
+    # Match the client half of the accepted connection while it is still open.
+    $rows = @(Get-NetTCPConnection -State Established -LocalAddress '127.0.0.1' -LocalPort $ClientPort `
+        -RemoteAddress '127.0.0.1' -RemotePort $ServerPort)
+    if ($rows.Count -ne 1 -or $rows[0].OwningProcess -ne $ServiceProcess) {
+        throw 'Control peer is not the service'
+    }
+}
 function Assert-Loopback {
     $q = Get-Printer -Name $id
     $p = Get-CimInstance Win32_TCPIPPrinterPort -Filter "Name='$id'"
@@ -43,6 +51,8 @@ try {
     [IO.File]::WriteAllText((Join-Path $homeDir 'queue.txt'),$id)
     [IO.File]::Copy($source,$exe)
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash -ine $Sha256) { throw 'Staged hash mismatch' }
+    $control.ExclusiveAddressUse = $true
+    $sink.ExclusiveAddressUse = $true
     $control.Start()
     $sink.Start(32)
     $number = $sink.LocalEndpoint.Port
@@ -68,11 +78,17 @@ try {
     $owner = Invoke-CimMethod -InputObject $proc -MethodName GetOwnerSid
     if ($svc.PathName -cne ('"' + $exe + '"') -or $owner.Sid -ne 'S-1-5-19' -or $proc.SessionId -ne 0 -or
         $reader.ReadLine() -cne "ready $($svc.ProcessId)") { throw 'Wrong identity or session' }
+    Assert-Peer $peer.Client.RemoteEndPoint.Port $peer.Client.LocalEndPoint.Port $proc.ProcessId
     Write-Output 'LocalService session 0'
     Assert-Loopback
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    $stream.WriteByte(1)
-    $expected = (1..10 | ForEach-Object { 'PRUEBA - NO PREPARAR ' + $_.ToString('00') + [char]10 }) -join ''
+    # Fresh per-batch label only over the verified connection. Never log it.
+    $nonce = [byte[]]::new(16)
+    $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($nonce) } finally { $rng.Dispose() }
+    $batch = [BitConverter]::ToString($nonce).Replace('-','')
+    $stream.Write($nonce,0,$nonce.Length)
+    $expected = (1..10 | ForEach-Object { 'PRUEBA - NO PREPARAR ' + $_.ToString('00') + ' ' + $batch + [char]10 }) -join ''
     $data = ''
     $buffer = [byte[]]::new(1024)
     $received = 0
