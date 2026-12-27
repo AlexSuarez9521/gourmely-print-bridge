@@ -34,11 +34,28 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'msi-target'
+          . ./candidate/ops/msi/checks.ps1
+          # Install nothing. Let Tauri fetch its pinned WiX toolset and
+          # check the service template against an isolated, inert PE.
+          $probe = Join-Path $env:RUNNER_TEMP 'wix-probe'
+          $env:CARGO_TARGET_DIR = $probe
+          New-Item -ItemType Directory -Path "$probe/release" -Force | Out-Null
+          'class Probe { static int Main() { return 1; } }' | Set-Content "$probe/Probe.cs" -Encoding ascii
+          $stub = "$probe/release/print-bridge.exe"
+          & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo "/out:$stub" "$probe/Probe.cs"
           $config = Join-Path $env:RUNNER_TEMP 'legacy.json'
-          '{"bundle":{"createUpdaterArtifacts":false,"useLocalToolsDir":true}}' | Set-Content $config -Encoding utf8NoBOM
+          '{"bundle":{"createUpdaterArtifacts":false}}' | Set-Content $config -Encoding utf8NoBOM
           Push-Location legacy
           npm ci
+          npm run tauri -- bundle --bundles msi --config "$config"
+          Pop-Location
+          $wix = Resolve-LabWix (Join-Path $env:LOCALAPPDATA 'tauri')
+          Write-Host "Tauri WiX compiler: $(Get-LabFileVersion (Join-Path $wix 'candle.exe'))"
+          Push-Location candidate
+          ./ops/msi/build.ps1 -Wix $wix -Exe $stub -OutputDirectory $probe
+          Pop-Location
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'msi-target'
+          Push-Location legacy
           npm run tauri -- build --bundles msi --config "$config"
           $old = @(Get-ChildItem "$env:CARGO_TARGET_DIR/release/bundle/msi/*.msi")
           if ($old.Count -ne 1) { throw 'Expected one legacy package' }
@@ -49,13 +66,10 @@ jobs:
           npm ci
           npm run build
           Push-Location src-tauri
-          cargo test --release --locked --lib windows_acl::handoff::tests
           cargo build --release --locked --bin print-bridge --features tauri/custom-protocol
           Pop-Location
-          . ./ops/msi/checks.ps1
-          $wix = Resolve-LabWix (Join-Path $env:CARGO_TARGET_DIR '.tauri')
-          Write-Host "Using local toolset $([IO.Path]::GetFileName($wix))"
           ./ops/msi/build.ps1 -Wix $wix -Exe "$env:CARGO_TARGET_DIR/release/print-bridge.exe" -OutputDirectory $env:RUNNER_TEMP
+          cargo test --release --locked --manifest-path src-tauri/Cargo.toml --lib windows_acl::handoff::tests
       - name: Clean install, busy refusal, upgrade and timed return
         shell: pwsh
         working-directory: candidate

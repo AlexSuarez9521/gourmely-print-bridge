@@ -53,7 +53,8 @@ Reject { Assert-Transaction 1603 $false '' }
 Reject { Assert-LabRunner @{} $true }
 Write-Host 'MSI probes passed'
 
-# The private Tauri tools root is controlled by this run, not by a profile path.
+# Use only synthetic files and mock the metadata reader, not the lookup.
+function Get-LabFileVersion($Path) { return '3.14.1.8722' }
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 $one = Join-Path $fixture 'cache-a'
 $two = Join-Path $fixture 'cache-b'
@@ -66,6 +67,9 @@ try {
         [IO.File]::WriteAllText((Join-Path $one $item), '')
     }
     Check ((Resolve-LabWix $fixture) -ceq $one)
+    function Get-LabFileVersion($Path) { return '3.11.0.0' }
+    Reject { Resolve-LabWix $fixture }
+    function Get-LabFileVersion($Path) { return '3.14.1.8722' }
     Copy-Item $one $two -Recurse
     Reject { Resolve-LabWix $fixture }
 } finally {

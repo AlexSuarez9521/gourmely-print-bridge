@@ -41,3 +41,17 @@ test('block outbound legacy update checks only after hosted guard, before instal
   assert.ok(guard >= 0 && guard < rule && rule < lab.indexOf('Transaction service'));
   assert.match(lab, /-Program \$exe -Direction Outbound -Action Block/);
 });
+
+
+test('the real WiX template is linked before compiling either Rust application', () => {
+  const yaml = readFileSync(new URL('../.github/workflows/service-msi.yml', import.meta.url), 'utf8');
+  const probe = yaml.indexOf('npm run tauri -- bundle --bundles msi');
+  const lookup = yaml.indexOf("Resolve-LabWix (Join-Path $env:LOCALAPPDATA 'tauri')");
+  const packages = [...yaml.matchAll(/\.\/ops\/msi\/build\.ps1/g)].map(m => m.index);
+  const build = yaml.indexOf('npm run tauri -- build --bundles msi');
+  const tests = yaml.indexOf('cargo test --release');
+  assert.equal(packages.length, 2);
+  assert.ok(probe >= 0 && probe < lookup && lookup < packages[0] && packages[0] < build);
+  assert.ok(build < packages[1] && packages[1] < tests);
+  assert.doesNotMatch(yaml, /WixTools/);
+});

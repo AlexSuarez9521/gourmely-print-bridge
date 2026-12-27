@@ -1,8 +1,11 @@
 # Windows service MSI rehearsal
 
-The branch workflow builds the pinned 0.1.9 Tauri package first, then reuses
-the WiX tools it fetched into the private Cargo target cache. Setup fails
-if the compiler is absent, ambiguous or missing its linker or extension. It does not change the
+The workflow checks the real service template before either Rust build. It
+uses Tauri's bundle-only command with a throwaway stub in a separate target.
+Only one candle.exe may exist under %LOCALAPPDATA%/tauri, with its linker
+and extension. Both tools must be 3.14.1.8722. The stub MSI stays in that
+scratch directory and is never installed. A separate build produces the two
+real packages, then runs the handover tests. It does not change the
 release workflow, sign or upload an installer. The portable contract tests
 are `node --test tests/service-msi.test.mjs`.
 
