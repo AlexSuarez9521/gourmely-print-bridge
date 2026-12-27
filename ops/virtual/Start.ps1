@@ -46,6 +46,8 @@ $sink = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
 $peer = $null
 $controller = $null
 $connections = [Collections.Generic.List[Net.Sockets.TcpClient]]::new()
+$phase = 'prepare'
+$journal = Join-Path $homeDir 'jobs.txt'
 $null = New-Item -ItemType Directory -Path $homeDir
 try {
     [IO.File]::WriteAllText((Join-Path $homeDir 'queue.txt'),$id)
@@ -65,6 +67,7 @@ try {
     $sc = Start-Process -FilePath "$env:SystemRoot\System32\sc.exe" -ArgumentList $cmd -Wait -PassThru -NoNewWindow
     if ($sc.ExitCode) { throw 'Cannot register temporary service' }
     $controller = [ServiceProcess.ServiceController]::new($service)
+    $phase = 'service-start'
     $controller.Start([string[]]@($id,$control.LocalEndpoint.Port,$QueueA,$QueueB))
     $controller.WaitForStatus('Running',[TimeSpan]::FromSeconds(15))
     $wait = $control.AcceptTcpClientAsync()
@@ -87,6 +90,7 @@ try {
     $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
     try { $rng.GetBytes($nonce) } finally { $rng.Dispose() }
     $batch = [BitConverter]::ToString($nonce).Replace('-','')
+    $phase = 'receive-virtual-batch'
     $stream.Write($nonce,0,$nonce.Length)
     $expected = (1..10 | ForEach-Object { 'PRUEBA - NO PREPARAR ' + $_.ToString('00') + ' ' + $batch + [char]10 }) -join ''
     $data = ''
@@ -102,8 +106,15 @@ try {
             if ($connections.Count -ge 40) { throw 'Unexpected connections' }
             $connections.Add($sink.AcceptTcpClient())
         }
-        foreach ($socket in $connections) {
-            if (!$socket.Available) { continue }
+        foreach ($socket in $connections.ToArray()) {
+            if (!$socket.Client.Poll(0,[Net.Sockets.SelectMode]::SelectRead)) { continue }
+            # A readable socket with no bytes is a FIN. Complete the close
+            # now, while the monitor can still finish the virtual job.
+            if (!$socket.Available) {
+                $socket.Close()
+                $null = $connections.Remove($socket)
+                continue
+            }
             $n = $socket.GetStream().Read($buffer,0,$buffer.Length)
             $lastByte = $timer.ElapsedMilliseconds
             $data += [Text.Encoding]::ASCII.GetString($buffer,0,$n)
@@ -122,6 +133,10 @@ try {
                 break
             }
             if ($message -cnotmatch '^(A |B |job |batch_ms |result )[A-Za-z0-9 _,:-]+$') { throw 'Unexpected response' }
+            if ($message -cmatch '^job ([1-9]|10) id ([1-9][0-9]*) ') {
+                # Persist only the authenticated service's exact id/title pair.
+                [IO.File]::AppendAllText($journal, "$($Matches[2]) $batch-$($Matches[1])`n")
+            }
             if ($message.StartsWith('result ')) { $results++ }
             Write-Output $message
             $line = $reader.ReadLineAsync()
@@ -132,9 +147,21 @@ try {
         }
         Start-Sleep -Milliseconds 5
     }
+    $phase = 'verify-output-and-empty-queue'
+    Write-Output "batch received=$received observations=$results end_ms=$finish last_ms=$lastByte settled=$settled"
     if (!$settled -or $results -ne 10 -or $finish -lt 0 -or $received -ne 10 -or $data -cne $expected -or
         @(Get-PrintJob -PrinterName $id).Count -ne 0) { throw 'Unconfirmed virtual batch' }
     Write-Output '10/10 loopback; no paper evidence'
+} catch {
+    $reason = switch ($_.Exception.Message) {
+        'Unconfirmed virtual batch' { 'incomplete-or-not-empty' }
+        'Wrong, repeated or reordered output' { 'unexpected-bytes' }
+        'Incomplete service observation' { 'service-ended-early' }
+        'Control peer is not the service' { 'untrusted-peer' }
+        default { 'command-error' }
+    }
+    Write-Warning "probe phase failed: stage=$phase reason=$reason line=$($_.InvocationInfo.ScriptLineNumber) type=$($_.Exception.GetType().Name) code=$($_.Exception.HResult)"
+    throw
 } finally {
     try {
         if ($controller) { $controller.Dispose() }
@@ -143,6 +170,10 @@ try {
         $control.Stop()
         $sink.Stop()
     } finally {
-        & "$PSScriptRoot\Undo.ps1"
+        try { & "$PSScriptRoot\Undo.ps1" }
+        catch {
+            Write-Warning "cleanup phase failed: line=$($_.InvocationInfo.ScriptLineNumber) type=$($_.Exception.GetType().Name) code=$($_.Exception.HResult)"
+            throw
+        }
     }
 }

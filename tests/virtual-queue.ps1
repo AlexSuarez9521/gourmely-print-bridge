@@ -60,3 +60,52 @@ foreach ($n in 0,1,2) {
     catch { if ($_.Exception.Message -ne 'Control peer is not the service') { throw } }
 }
 if ([VirtualProbe]::Marker(1,('a'*32)) -ceq [VirtualProbe]::Marker(1,('b'*32))) { throw 'unbound batch' }
+
+# Exercise only the queue/port part with local doubles, including a port
+# that remains in use for one inspection after queue removal.
+$undo = [IO.File]::ReadAllText((Join-Path $root 'Undo.ps1'))
+$first = $undo.IndexOf('$queue = Get-Printer')
+$last = $undo.IndexOf('[IO.File]::Delete($exe)')
+$cleanupQueue = [scriptblock]::Create($undo.Substring($first,$last-$first))
+function Get-Printer { if ($script:printer) { $script:printer } }
+function Get-PrinterPort { if ($script:tcp) { $script:tcp } }
+function Get-PrintJob { param($PrinterName) if ($PrinterName -cne $id) { throw 'wrong name' }; return $script:job }
+function Remove-PrintJob { process { $script:removed += $_.ID; $script:job = $null } }
+function Remove-Printer { param($Name) if ($Name -cne $id -or $script:job) { throw 'unsafe queue' }; $script:removing = $true }
+function Remove-PrinterPort { param($Name) if ($Name -cne $id -or $script:printer) { throw 'unsafe port' }; $script:tcp = $null }
+function Start-Sleep { param($Milliseconds) if ($script:removing) { $script:printer = $null } }
+$script:removing = $false
+$script:removed = 0
+$owned = @()
+$script:printer = [pscustomobject]@{Name=$id;PortName=$id;PrinterStatus='Busy';Shared=$false;DriverName='Generic / Text Only'}
+$script:tcp = [pscustomobject]@{Name=$id;PrinterHostAddress='127.0.0.1'}
+$script:job = [pscustomobject]@{ID=33;JobStatus='Printing';DocumentName='Other'}
+try { & $cleanupQueue; throw 'foreign job accepted' } catch { if ($_.Exception.Message -ne 'Foreign document') { throw } }
+if ($script:removed -ne 0) { throw 'foreign job removed' }
+$batch = 'A' * 32
+$owned = @("33 $batch-10")
+foreach ($title in @("$id-10", "$batch-9", (('B'*32) + '-10'))) {
+    $script:job.DocumentName = $title
+    try { & $cleanupQueue; throw 'wrong batch accepted' } catch { if ($_.Exception.Message -ne 'Foreign document') { throw } }
+}
+$script:job.DocumentName = "$batch-10"
+$script:job.ID = 34
+try { & $cleanupQueue; throw 'wrong ID accepted' } catch { if ($_.Exception.Message -ne 'Foreign document') { throw } }
+$script:job.ID = 33
+& $cleanupQueue
+if ($script:removed -ne 33 -or $script:printer -or $script:tcp) { throw 'cleanup incomplete' }
+& $cleanupQueue
+# Only the top-level handlers, with an injected second failure.
+$script:messages = [Collections.Generic.List[string]]::new()
+function Write-Warning { param($Message) $script:messages.Add($Message) }
+$phase = 'verify-output-and-empty-queue'
+$controller = $peer = $null
+$connections = @()
+$control = $sink = [pscustomobject]@{}
+$control | Add-Member -MemberType ScriptMethod -Name Stop -Value {}
+$final = $cleanup.Replace('& "$PSScriptRoot\Undo.ps1"', "throw 'queue still present'")
+$both = "try { throw 'Unconfirmed virtual batch' } " + $outer.CatchClauses[0].Extent.Text + " finally " + $final
+try { & ([scriptblock]::Create($both)); throw 'errors were swallowed' }
+catch { if ($_.Exception.Message -ne 'queue still present') { throw } }
+if ($script:messages.Count -ne 2 -or $script:messages[0] -notmatch 'reason=incomplete-or-not-empty' -or
+    $script:messages[1] -notmatch 'cleanup phase failed') { throw 'missing phase evidence' }

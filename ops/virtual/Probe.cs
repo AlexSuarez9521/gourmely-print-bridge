@@ -85,7 +85,7 @@ public sealed class VirtualProbe : ServiceBase
                 for (int i = 1; i <= 10; i++) {
                     CheckVirtual(h, queue);
                     var bytes = Encoding.ASCII.GetBytes(Marker(i, batch));
-                    var doc = new Document { Title = queue + "-" + i, Type = "RAW" };
+                    var doc = new Document { Title = batch + "-" + i, Type = "RAW" };
                     long before = timer.ElapsedMilliseconds;
                     int id = StartDocPrinter(h, 1, ref doc);
                     if (id <= 0) throw new IOException();

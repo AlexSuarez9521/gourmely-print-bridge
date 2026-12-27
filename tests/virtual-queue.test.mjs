@@ -46,3 +46,24 @@ test("both scripts parse, never touch existing queues, boot or station", () => {
   assert.match(s, /Get-FileHash/);
   assert.match(s, /finally/);
 });
+
+test("failed runs stream evidence before cleanup; the cleanup result is independent", () => {
+  const flow = read(".github/workflows/virtual-queue.yml");
+  const start = read("ops/virtual/Start.ps1");
+  assert.doesNotMatch(flow, /\$proof = &/);
+  assert.match(flow, /Write-Host \$_/);
+  assert.match(start, /Write-Warning .*probe phase/);
+  assert.match(start, /Write-Warning .*cleanup phase/);
+  assert.match(start, /batch received=/);
+});
+
+test("the probe closes a completed TCP peer and diagnoses queue and port separately", () => {
+  const start = read("ops/virtual/Start.ps1");
+  const undo = read("ops/virtual/Undo.ps1");
+  assert.match(start, /SelectRead/);
+  assert.match(start, /connections.Remove/);
+  assert.match(undo, /Get-PrintJob/);
+  assert.match(undo, /queue=.*port=.*users=/);
+  assert.match(undo, /port removal failed/);
+  assert.doesNotMatch(undo, /Restart-Service|Stop-Process|Start-Sleep -Seconds/);
+});

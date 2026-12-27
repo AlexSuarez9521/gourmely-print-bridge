@@ -33,8 +33,9 @@ jobs:
           $fixture = 'GmlyReader' + [guid]::NewGuid().ToString('N')
           try {
             Add-Printer -Name $fixture -PortName 'FILE:' -DriverName $driver
-            $proof = & .\Start.ps1 -Sha256 $hash -QueueA $fixture -QueueB 'AbsentLabAlias'
-            $proof
+            $proof = [Collections.Generic.List[string]]::new()
+            & .\Start.ps1 -Sha256 $hash -QueueA $fixture -QueueB 'AbsentLabAlias' |
+              ForEach-Object { Write-Host $_; $proof.Add([string]$_) }
             if ('A opened' -cnotin $proof -or 'B not-listed' -cnotin $proof -or
                 '10/10 loopback; no paper evidence' -cnotin $proof -or
                 'Probe, queue, port and working directory removed' -cnotin $proof) { throw 'Incomplete evidence' }
