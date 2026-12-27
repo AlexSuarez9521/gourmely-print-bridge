@@ -1,0 +1,51 @@
+name: Windows upgrade and queue lab
+on:
+  push:
+    branches: [lab/cert-only]
+
+permissions:
+  contents: read
+
+jobs:
+  rehearsal:
+    if: github.repository == 'AlexSuarez9521/gourmely-print-bridge'
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: npm run test:version
+      - run: npm run test:certificate
+      - name: Build the single lab MSI without signing or updater artifacts
+        shell: pwsh
+        run: |
+          $config = Join-Path $env:RUNNER_TEMP lab.json
+          '{"bundle":{"createUpdaterArtifacts":false}}' | Set-Content $config -Encoding utf8NoBOM
+          npm run tauri -- build --bundles msi --config "$config"
+      - name: Install, exercise virtual queue and roll back
+        shell: pwsh
+        env:
+          LAB_ENVIRONMENT: ${{ runner.environment }}
+        run: ./ops/windows-lab.ps1
+      - name: Keep only the allowlisted summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-rehearsal
+          path: lab-results/summary.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Keep only the MSI from the successful rehearsal
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-tested-msi
+          path: lab-results/GourmelyPrint-Bridge-0.1.9.msi
+          if-no-files-found: error
+          retention-days: 7
