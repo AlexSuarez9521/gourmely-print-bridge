@@ -52,3 +52,22 @@ Reject { Assert-Transaction 1603 $false '' }
 . ./ops/lab-handover.ps1
 Reject { Assert-LabRunner @{} $true }
 Write-Host 'MSI probes passed'
+
+# The private Tauri tools root is controlled by this run, not by a profile path.
+$fixture = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+$one = Join-Path $fixture 'cache-a'
+$two = Join-Path $fixture 'cache-b'
+try {
+    [void][IO.Directory]::CreateDirectory($one)
+    Reject { Resolve-LabWix $fixture }
+    [IO.File]::WriteAllText((Join-Path $one 'candle.exe'), '')
+    Reject { Resolve-LabWix $fixture }
+    foreach ($item in @('light.exe', 'WixUtilExtension.dll')) {
+        [IO.File]::WriteAllText((Join-Path $one $item), '')
+    }
+    Check ((Resolve-LabWix $fixture) -ceq $one)
+    Copy-Item $one $two -Recurse
+    Reject { Resolve-LabWix $fixture }
+} finally {
+    if (Test-Path $fixture) { Remove-Item -LiteralPath $fixture -Recurse -Force }
+}

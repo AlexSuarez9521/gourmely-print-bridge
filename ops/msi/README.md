@@ -1,7 +1,8 @@
 # Windows service MSI rehearsal
 
 The branch workflow builds the pinned 0.1.9 Tauri package first, then reuses
-its WiX 3.14.1 tools for the x64 service package. It does not change the
+the WiX tools it fetched into the private Cargo target cache. Setup fails
+if the compiler is absent, ambiguous or missing its linker or extension. It does not change the
 release workflow, sign or upload an installer. The portable contract tests
 are `node --test tests/service-msi.test.mjs`.
 
