@@ -333,7 +333,40 @@ pub struct SettingsStore {
     acl_user_sid: Option<String>,
 }
 
+// A service handover is not first-run enrollment. Read once, fail closed,
+// and never write new credentials during an upgrade or recovery.
+#[cfg(any(test, windows))]
+fn read_for_service(path: &std::path::Path) -> std::io::Result<Settings> {
+    let invalid = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "invalid station credentials",
+        )
+    };
+    let settings: Settings =
+        serde_json::from_slice(&std::fs::read(path)?).map_err(|_| invalid())?;
+    let blank = |s: &str| s.trim().is_empty();
+    if settings.local_secret.as_deref().is_none_or(blank)
+        || settings.station_token.is_some() != settings.station_id.is_some()
+        || settings.station_token.as_deref().is_some_and(blank)
+        || settings.station_id.as_deref().is_some_and(blank)
+    {
+        return Err(invalid());
+    }
+    Ok(settings)
+}
+
 impl SettingsStore {
+    /// Session zero must not discover a cashier or silently replace lost credentials.
+    #[cfg(windows)]
+    pub fn load_for_service() -> std::io::Result<Self> {
+        let sid = crate::windows_acl::handoff::verify_service_dir()?;
+        let path =
+            settings_path().ok_or_else(|| std::io::Error::other("missing machine folder"))?;
+        let settings = read_for_service(&path)?;
+        Ok(Self::finish_load(settings, None, Some(sid)))
+    }
+
     /// Loads from disk and makes sure a local secret exists.
     ///
     /// Generating it here — at boot, not at first use — is what makes the
@@ -578,5 +611,31 @@ mod tests {
         let b = generate_secret().expect("csprng");
         assert_ne!(a, b);
         assert!(a.len() >= 40, "32 bytes base64url should be 43 chars");
+    }
+}
+
+#[cfg(test)]
+mod service_tests {
+    #[test]
+    fn service_refuses_incomplete_pairing_without_rewriting_original_bytes() {
+        let path = std::env::temp_dir().join(format!("bridge-transfer-{}", uuid::Uuid::new_v4()));
+        for original in [
+            r#"{"stationToken":"fixture"}"#,
+            r#"{"stationToken":"fixture","localSecret":null}"#,
+            r#"{"localSecret":"  "}"#,
+            r#"{"localSecret":"valid","stationId":"a"}"#,
+            "{",
+        ] {
+            std::fs::write(&path, original).unwrap();
+            assert!(super::read_for_service(&path).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), original.as_bytes());
+        }
+        let original = r#"{"stationToken":"fixture","localSecret":"valid","stationId":"a","defaultPrinter":"Lab"}"#;
+        std::fs::write(&path, original).unwrap();
+        let read = super::read_for_service(&path).unwrap();
+        assert!(read.is_paired());
+        assert_eq!(read.default_printer.as_deref(), Some("Lab"));
+        assert_eq!(std::fs::read(&path).unwrap(), original.as_bytes());
+        std::fs::remove_file(path).unwrap();
     }
 }

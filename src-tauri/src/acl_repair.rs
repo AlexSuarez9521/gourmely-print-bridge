@@ -29,11 +29,25 @@ pub(crate) fn hold_existing_ledger_lock(path: &Path) -> io::Result<Option<File>>
 pub enum StartupAction {
     Normal,
     Repair(String),
+    Transfer,
+    Restore,
 }
 
-/// Only the exact repair subcommand diverts startup. Tauri's existing command
+/// Only exact maintenance subcommands divert startup. Tauri's existing command
 /// line is otherwise passed through unchanged.
 pub fn parse_startup_action(args: &[OsString]) -> Result<StartupAction, String> {
+    if let Some(cmd @ ("service-transfer" | "service-restore")) =
+        args.first().and_then(|s| s.to_str())
+    {
+        if args.len() != 1 {
+            return Err(format!("usage: print-bridge {cmd}"));
+        }
+        return Ok(if cmd == "service-transfer" {
+            StartupAction::Transfer
+        } else {
+            StartupAction::Restore
+        });
+    }
     if args.first().map(OsString::as_os_str) != Some(OsStr::new("repair-acl")) {
         return Ok(StartupAction::Normal);
     }
@@ -55,6 +69,16 @@ pub fn parse_startup_action(args: &[OsString]) -> Result<StartupAction, String> 
 pub fn execute_startup_action(action: StartupAction) -> Result<bool, String> {
     match action {
         StartupAction::Normal => Ok(false),
+        StartupAction::Transfer | StartupAction::Restore => {
+            #[cfg(windows)]
+            {
+                crate::windows_acl::handoff::transfer(action == StartupAction::Restore)
+                    .map_err(|e| format!("service handover failed: {e}"))?;
+                Ok(true)
+            }
+            #[cfg(not(windows))]
+            Err("service handover requires Windows".into())
+        }
         StartupAction::Repair(account) => {
             #[cfg(windows)]
             {
@@ -145,5 +169,21 @@ mod tests {
         drop(active);
         assert!(hold_existing_ledger_lock(&path).unwrap().is_some());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod transfer_tests {
+    use super::*;
+
+    #[test]
+    fn migration_only_accepts_fixed_commands_no_path_or_principal() {
+        for cmd in ["service-transfer", "service-restore"] {
+            assert_ne!(
+                parse_startup_action(&[cmd.into()]).unwrap(),
+                StartupAction::Normal
+            );
+            assert!(parse_startup_action(&[cmd.into(), "--account".into(), "x".into()]).is_err());
+        }
     }
 }

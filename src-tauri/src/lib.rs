@@ -1,6 +1,7 @@
 //! GourmelyPrint Bridge — entry point.
 //!
-//! Wiring:
+//! Windows release: SCM owns the engine. Ordinary launches only query SCM.
+//! Desktop development and non-Windows wiring:
 //!   1. Tauri builds the desktop chrome (window + tray) and registers
 //!      auto-start/opener/updater plugins.
 //!   2. A tokio task spawned at startup runs the WSS server that the
@@ -28,6 +29,11 @@ pub mod pairing;
 pub mod printer;
 pub mod relay;
 pub mod server;
+#[cfg(all(windows, not(debug_assertions)))]
+pub mod service;
+pub mod service_mode;
+#[cfg(all(windows, not(debug_assertions)))]
+pub mod service_viewer;
 pub mod tls_material;
 pub mod tray;
 #[cfg(windows)]
@@ -315,25 +321,25 @@ pub fn run() {
             // bridge, with no rebuild and no new MSI. The embedded pair stays
             // as the safety net — see `tls_material` for why that ordering,
             // and for what happens when the file on disk is corrupt.
-            let server_settings = settings;
-            tauri::async_runtime::spawn(async move {
-                let tls = match tls_material::resolve(CERT_PEM, KEY_PEM) {
-                    Ok(tls) => tls,
-                    Err(error) => {
-                        tracing::error!(%error, "local TLS unavailable; install a valid certificate and restart the bridge");
-                        return;
-                    }
-                };
-                tracing::info!(source = tls.source, "TLS material resolved");
-                if let Err(e) =
-                    server::serve(&tls.cert, &tls.key, server_settings, Some(server_relay)).await
-                {
-                    tracing::error!("server exited: {e}");
-                }
-            });
+            tauri::async_runtime::spawn(serve_wss(settings, server_relay));
 
             Ok(())
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+// Isolate certificate and listener failures from the outbound relay.
+async fn serve_wss(settings: config::SettingsStore, relay: relay::RelayHandle) {
+    let tls = match tls_material::resolve(CERT_PEM, KEY_PEM) {
+        Ok(tls) => tls,
+        Err(error) => {
+            tracing::error!(%error, "local TLS unavailable; install a valid certificate and restart the bridge");
+            return;
+        }
+    };
+    tracing::info!(source = tls.source, "TLS material resolved");
+    if let Err(e) = server::serve(&tls.cert, &tls.key, settings, Some(relay)).await {
+        tracing::error!("server exited: {e}");
+    }
 }

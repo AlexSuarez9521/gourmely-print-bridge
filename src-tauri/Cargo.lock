@@ -3100,7 +3100,7 @@ dependencies = [
 
 [[package]]
 name = "print-bridge"
-version = "0.1.9"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3133,6 +3133,7 @@ dependencies = [
  "uuid",
  "webpki-roots 1.0.7",
  "windows-sys 0.61.2",
+ "winreg 0.55.0",
 ]
 
 [[package]]

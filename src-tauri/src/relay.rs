@@ -53,7 +53,7 @@
 //!   whole feature exists to delete.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -299,6 +299,7 @@ impl RelayStatus {
 /// Handle the rest of the app talks to.
 #[derive(Clone)]
 pub struct RelayHandle {
+    ledger_ready: Arc<AtomicBool>,
     settings: SettingsStore,
     status: Arc<RwLock<RelayStatus>>,
     /// Poked when the pairing changes, so the supervisor drops its backoff and
@@ -309,6 +310,11 @@ pub struct RelayHandle {
 }
 
 impl RelayHandle {
+    /// Unpaired alone cannot distinguish a clean boot from a pending open.
+    pub fn ledger_ready(&self) -> bool {
+        self.ledger_ready.load(Ordering::Acquire)
+    }
+
     /// The status as everything outside this module sees it.
     ///
     /// The three legacy booleans are written **here and nowhere else**, from
@@ -534,6 +540,7 @@ fn inside<T>(runtime: &tokio::runtime::Handle, start: impl FnOnce() -> T) -> T {
 fn spawn_with(settings: SettingsStore, ledger_path: PathBuf, printers: PrinterBeat) -> RelayHandle {
     let (pairing, _) = watch::channel(0);
     let handle = RelayHandle {
+        ledger_ready: Arc::default(),
         settings,
         status: Arc::new(RwLock::new(RelayStatus::default())),
         wake: Arc::new(Notify::new()),
@@ -557,6 +564,7 @@ async fn supervise(handle: RelayHandle, ledger_path: PathBuf, printers: PrinterB
     let outbound: Arc<StdMutex<Option<Outbound>>> = Arc::new(StdMutex::new(None));
     let (tx, rx) = mpsc::channel::<QueuedJob>(PRINT_QUEUE_DEPTH);
     tokio::spawn(print_worker(rx, ledger, outbound.clone(), handle.clone()));
+    handle.ledger_ready.store(true, Ordering::Release);
 
     let mut attempt: u32 = 0;
 
@@ -712,15 +720,17 @@ async fn supervise(handle: RelayHandle, ledger_path: PathBuf, printers: PrinterB
 /// the shipped binary: process alive, `/health` answering, WSS listening, and
 /// the station never in the room again.
 ///
-/// A ledger that is merely *damaged* no longer reaches here at all: `open`
-/// salvages it, or preserves it and starts a new one. What is left is the case
-/// where the file cannot even be moved — and that one gets
-/// [`RelayState::LedgerUnavailable`], its own sentence, and its own line in
-/// `/health`.
+/// The legacy desktop can salvage a damaged file and show a warning.
+/// The Windows service preserves damaged history and fails startup with
+/// [`RelayState::LedgerUnavailable`] rather than risk replaying old jobs.
 async fn acquire_ledger(handle: &RelayHandle, path: &Path) -> JobLedger {
     let mut attempt: u32 = 0;
     loop {
-        match JobLedger::open(path) {
+        #[cfg(all(windows, not(debug_assertions)))]
+        let opened = JobLedger::open_for_service(path);
+        #[cfg(not(all(windows, not(debug_assertions))))]
+        let opened = JobLedger::open(path);
+        match opened {
             Ok(ledger) => {
                 if attempt > 0 {
                     tracing::info!(path = %path.display(), attempt,
@@ -1313,6 +1323,28 @@ mod tests {
         dir
     }
 
+    #[tokio::test]
+    async fn service_readiness_requires_ledger_ownership_even_when_unpaired() {
+        let path = temp_dir("service-ready").join("print-jobs.jsonl");
+        let owner = JobLedger::open(&path).unwrap();
+        let relay = spawn_with(
+            SettingsStore::in_memory(Settings::default()),
+            path,
+            beat_with(Duration::from_secs(1), || Ok(vec![])),
+        );
+        assert!(!relay.ledger_ready());
+        assert!(
+            wait_for(Duration::from_secs(3), || relay.status().state
+                == RelayState::Standby)
+            .await
+        );
+        assert!(!relay.ledger_ready());
+        drop(owner);
+        relay.reconnect();
+        assert!(wait_for(Duration::from_secs(3), || relay.ledger_ready()).await);
+        assert_eq!(relay.status().state, RelayState::Unpaired);
+    }
+
     async fn wait_for(limit: Duration, mut check: impl FnMut() -> bool) -> bool {
         let deadline = Instant::now() + limit;
         while Instant::now() < deadline {
@@ -1784,6 +1816,7 @@ mod tests {
             ..Default::default()
         });
         let handle = RelayHandle {
+            ledger_ready: Arc::default(),
             settings: settings.clone(),
             status: Arc::new(RwLock::new(RelayStatus::default())),
             wake: Arc::new(Notify::new()),
@@ -1861,6 +1894,7 @@ mod tests {
                 ..Default::default()
             });
             let handle = RelayHandle {
+                ledger_ready: Arc::default(),
                 settings: settings.clone(),
                 status: Arc::new(RwLock::new(RelayStatus::default())),
                 wake: Arc::new(Notify::new()),
@@ -1990,6 +2024,7 @@ mod tests {
         });
 
         let handle = RelayHandle {
+            ledger_ready: Arc::default(),
             settings: SettingsStore::in_memory(Settings::default()),
             status: Arc::new(RwLock::new(RelayStatus::default())),
             wake: Arc::new(Notify::new()),

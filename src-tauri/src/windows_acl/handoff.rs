@@ -1,0 +1,217 @@
+use std::io;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OLD: &str = "S-1-5-21-1-2-3-1001";
+    const SERVICE: &str = "S-1-5-80-12-34-56-78-90";
+
+    #[test]
+    fn interrupted_handoff_never_guesses_the_old_user() {
+        assert!(cashier(SERVICE, SERVICE, None, true).is_err());
+        assert!(cashier(SERVICE, SERVICE, None, false).is_err());
+        assert!(cashier(OLD, SERVICE, None, true).is_err());
+        assert_eq!(cashier(OLD, SERVICE, None, false).unwrap(), OLD);
+        for root in [OLD, SERVICE] {
+            for restore in [true, false] {
+                assert_eq!(cashier(root, SERVICE, Some(OLD), restore).unwrap(), OLD);
+            }
+        }
+    }
+
+    #[test]
+    fn unrelated_principals_cannot_replace_the_cashier() {
+        for bad in [
+            "",
+            "S-1-5-18",
+            "S-1-5-32-544",
+            "S-1-5-21-1-2-3-1002",
+            SERVICE,
+        ] {
+            assert!(cashier(OLD, SERVICE, Some(bad), true).is_err());
+        }
+        assert!(cashier("S-1-5-18", SERVICE, None, false).is_err());
+    }
+}
+
+// The elevated installer takes its target from the existing protected DACL,
+// never from a command line, a user-writable file or the elevating account.
+fn cashier<'a>(
+    owner: &'a str,
+    service: &str,
+    saved: Option<&'a str>,
+    restoring: bool,
+) -> io::Result<&'a str> {
+    let denied = || io::Error::new(io::ErrorKind::PermissionDenied, "unverified station owner");
+    if restoring && saved.is_none() {
+        return Err(denied());
+    }
+    let sid = saved.unwrap_or(owner);
+    let valid = sid.strip_prefix("S-1-5-21-").is_some_and(|sub| {
+        sub.split('-').count() == 4 && sub.split('-').all(|s| s.parse::<u32>().is_ok())
+    });
+    if !valid || (owner != sid && owner != service) {
+        return Err(denied());
+    }
+    Ok(sid)
+}
+
+#[cfg(windows)]
+pub(super) const SERVICE_ACCOUNT: &str = r"NT SERVICE\GourmelyPrint";
+
+#[cfg(windows)]
+fn service_sid() -> io::Result<String> {
+    let sid = super::account_sid(SERVICE_ACCOUNT)?;
+    if !sid.starts_with("S-1-5-80-") {
+        return Err(super::ambiguous_acl());
+    }
+    Ok(sid)
+}
+
+// An elevating caller can supply a bogus PROGRAMDATA. Only operate on the
+// fixed machine folder returned by Windows, never a caller-selected path.
+#[cfg(windows)]
+fn machine_dir() -> io::Result<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath},
+    };
+    let mut raw = std::ptr::null_mut();
+    // SAFETY: Windows returns a CoTaskMem-allocated, NUL-terminated wide path.
+    let status =
+        unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramData, 0, std::ptr::null_mut(), &mut raw) };
+    if status < 0 || raw.is_null() {
+        return Err(super::ambiguous_acl());
+    }
+    let folder = unsafe {
+        let mut len = 0;
+        while *raw.add(len) != 0 {
+            len += 1;
+        }
+        let value = std::ffi::OsString::from_wide(std::slice::from_raw_parts(raw, len));
+        CoTaskMemFree(raw.cast());
+        value
+    };
+    let dir = std::path::PathBuf::from(folder).join("GourmelyPrint");
+    if crate::config::data_dir().as_ref() != Some(&dir) || !super::exists_or_error(&dir)? {
+        return Err(super::ambiguous_acl());
+    }
+    Ok(dir)
+}
+
+#[cfg(windows)]
+pub(crate) fn verify_service_dir() -> io::Result<String> {
+    let dir = machine_dir()?;
+    let service = service_sid()?;
+    if super::managed_user_sid(&dir)?.as_deref() != Some(&service)
+        || !super::exists_or_error(&dir.join("config.json"))?
+    {
+        return Err(super::ambiguous_acl());
+    }
+    // Recheck existing protected files before a read. Newly created ledgers
+    // inherit the directory ACL; protect_data_dir_for_user pins it on disk.
+    super::protect_data_dir_for_user(&dir, &service)?;
+    Ok(service)
+}
+
+// Use handles, not a second path lookup, for the elevated write. No delete
+// sharing, no junctions, no multiply-linked files, no recursive ACL change.
+#[cfg(windows)]
+fn pin(path: &std::path::Path, directory: bool) -> io::Result<std::fs::File> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::{Storage::FileSystem::*, System::SystemServices::MAXIMUM_ALLOWED};
+    let file = std::fs::OpenOptions::new()
+        .access_mode(MAXIMUM_ALLOWED)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle remains open, info is a writable fixed-size structure.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0) != directory
+        || (!directory && info.nNumberOfLinks != 1)
+    {
+        return Err(super::ambiguous_acl());
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+pub(crate) fn transfer(restore: bool) -> io::Result<()> {
+    use super::{ambiguous_acl, exists_or_error, managed_user_sid};
+    use windows_sys::Win32::System::Registry::RegFlushKey;
+    use winreg::{
+        enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, KEY_WRITE},
+        RegKey,
+    };
+
+    if !super::is_elevated()? {
+        return Err(ambiguous_acl());
+    }
+    let dir = machine_dir()?;
+    let root = pin(&dir, true)?;
+    let owner = managed_user_sid(&dir)?.ok_or_else(ambiguous_acl)?;
+    let service = service_sid()?;
+    let (key, _) = RegKey::predef(HKEY_LOCAL_MACHINE).create_subkey_with_flags(
+        r"SOFTWARE\GourmelyPrint\Migration",
+        KEY_READ | KEY_WRITE | KEY_WOW64_64KEY,
+    )?;
+    const ORIGINAL: &str = "PreviousPrincipal";
+    let saved = match key.get_value::<String, _>(ORIGINAL) {
+        Ok(value) => Some(value),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let previous = cashier(&owner, &service, saved.as_deref(), restore)?;
+    let target = if restore { previous } else { &service };
+    if !exists_or_error(&dir.join("config.json"))? {
+        return Err(ambiguous_acl());
+    }
+    let mut files = Vec::new();
+    for name in super::SENSITIVE_FILES
+        .into_iter()
+        .chain(["local-print-intents.lock.owner", "print-jobs.lock.owner"])
+    {
+        let path = dir.join(name);
+        if !exists_or_error(&path)? {
+            continue;
+        }
+        let file = pin(&path, false)?;
+        if name.ends_with(".lock") {
+            file.try_lock()
+                .map_err(|_| io::Error::other("stop the existing bridge before handover"))?;
+        }
+        if managed_user_sid(&path)?.is_some_and(|sid| sid != previous && sid != service) {
+            return Err(ambiguous_acl());
+        }
+        files.push((path, file));
+    }
+    if saved.is_none() {
+        key.set_value(ORIGINAL, &previous)?;
+        // SAFETY: the local key remains open through this synchronous flush.
+        let code = unsafe { RegFlushKey(key.raw_handle().cast()) };
+        if code != 0 {
+            return Err(super::win_error(code));
+        }
+    }
+    // Root first: stop new files from being created by the previous user.
+    // Registry checkpoint survives a power loss across any partial transfer.
+    super::apply_private_dacl(&dir, target, true, Some(&root))?;
+    for (path, file) in &files {
+        super::apply_private_dacl(path, target, false, Some(file))?;
+    }
+    for path in std::iter::once(&dir).chain(files.iter().map(|(p, _)| p)) {
+        if managed_user_sid(path)?.as_deref() != Some(target) {
+            return Err(ambiguous_acl());
+        }
+    }
+    if restore {
+        key.delete_value(ORIGINAL)?;
+    }
+    Ok(())
+}

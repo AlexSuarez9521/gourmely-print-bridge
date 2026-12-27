@@ -235,7 +235,17 @@ impl JobLedger {
     /// why a corrupt ledger is salvaged or set aside instead of blocking, and
     /// what that costs.
     pub fn open(path: impl Into<PathBuf>) -> BridgeResult<Self> {
-        let path = path.into();
+        Self::open_inner(path.into(), false)
+    }
+
+    /// A service cannot ask an operator to reconcile lost job IDs. Keep
+    /// damaged bytes intact, including across automatic restarts.
+    #[cfg(any(test, all(windows, not(debug_assertions))))]
+    pub(crate) fn open_for_service(path: &Path) -> BridgeResult<Self> {
+        Self::open_inner(path.to_owned(), true)
+    }
+
+    fn open_inner(path: PathBuf, strict: bool) -> BridgeResult<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -243,7 +253,8 @@ impl JobLedger {
         // it, and doing either while another bridge is doing the same is how
         // the duplicate happens.
         let lock = InstanceLock::acquire(lock_path_for(&path))?;
-        let (load, recovery) = match read_all(&path) {
+        let (load, recovery) = match read_all_checked(&path, strict) {
+            Err(e) if strict => return Err(e),
             Ok(load) => {
                 let recovery = (load.unreadable > 0).then_some(LedgerRecovery::Salvaged {
                     lines: load.unreadable,
@@ -579,6 +590,10 @@ struct Load {
 /// to look at raw bytes to be able to skip them, compaction keeps the file to a
 /// few hundred lines, and a ledger that outgrew memory would be a bug elsewhere.
 fn read_all(path: &Path) -> BridgeResult<Load> {
+    read_all_checked(path, false)
+}
+
+fn read_all_checked(path: &Path, strict: bool) -> BridgeResult<Load> {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Load::default()),
@@ -595,6 +610,9 @@ fn read_all(path: &Path) -> BridgeResult<Load> {
     for raw in body.split(|b| *b == b'\n') {
         load.lines += 1;
         let Ok(line) = std::str::from_utf8(raw) else {
+            if strict {
+                return Err(BridgeError::Config("Invalid print history encoding".into()));
+            }
             load.unreadable += 1;
             tracing::warn!(
                 bytes = raw.len(),
@@ -608,6 +626,9 @@ fn read_all(path: &Path) -> BridgeResult<Load> {
         match serde_json::from_str::<Entry>(line) {
             Ok(entry) => {
                 load.seen.insert(entry.job_id.clone(), entry);
+            }
+            Err(_) if strict => {
+                return Err(BridgeError::Config("Invalid print history record".into()))
             }
             Err(e) => tracing::warn!(err = %e, "skipping unreadable line in the print ledger"),
         }
@@ -624,6 +645,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir.join("print-jobs.jsonl")
+    }
+
+    #[test]
+    fn service_refuses_damaged_history_without_rewriting_or_quarantining_it() {
+        let path = temp_path("service-strict");
+        for damaged in [b"invalid json\n".as_slice(), b"\xff\n"] {
+            std::fs::write(&path, damaged).unwrap();
+            assert!(JobLedger::open_for_service(&path).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), damaged);
+        }
+        std::fs::write(&path, b"").unwrap();
+        let mut ledger = JobLedger::open_for_service(&path).unwrap();
+        assert_eq!(ledger.claim("a").unwrap(), Claim::Fresh);
+        drop(ledger);
+        let mut reopened = JobLedger::open_for_service(&path).unwrap();
+        assert_eq!(reopened.claim("a").unwrap(), Claim::Interrupted);
     }
 
     #[test]

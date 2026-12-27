@@ -1,6 +1,8 @@
 //! Protect the machine-wide print credentials before they can be persisted.
 //! A failed legacy migration never changes the existing config or ledger bytes.
 
+pub(crate) mod handoff;
+
 use std::{
     fmt, io,
     os::windows::{ffi::OsStrExt, fs::MetadataExt},
@@ -128,7 +130,7 @@ fn account_sid(account: &str) -> io::Result<String> {
     {
         return Err(io::Error::last_os_error());
     }
-    if use_kind != SidTypeUser {
+    if use_kind != SidTypeUser && account != handoff::SERVICE_ACCOUNT {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "ACL repair target must be a Windows user account",
@@ -227,6 +229,15 @@ pub fn interactive_user_sid() -> io::Result<String> {
 }
 
 fn set_private_dacl(path: &Path, user_sid: &str, directory: bool) -> io::Result<()> {
+    apply_private_dacl(path, user_sid, directory, None)
+}
+
+fn apply_private_dacl(
+    path: &Path,
+    user_sid: &str,
+    directory: bool,
+    pinned: Option<&std::fs::File>,
+) -> io::Result<()> {
     if !user_sid.starts_with("S-1-")
         || !user_sid
             .bytes()
@@ -268,16 +279,32 @@ fn set_private_dacl(path: &Path, user_sid: &str, directory: bool) -> io::Result<
     } else {
         let path_wide = wide(path.as_os_str());
         // SAFETY: all pointers remain valid for the synchronous call.
-        let code = unsafe {
-            SetNamedSecurityInfoW(
-                path_wide.as_ptr(),
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                dacl,
-                std::ptr::null(),
-            )
+        let code = if let Some(file) = pinned {
+            use std::os::windows::io::AsRawHandle;
+            // SAFETY: file stays open and the descriptor owns the parsed DACL.
+            unsafe {
+                windows_sys::Win32::Security::Authorization::SetSecurityInfo(
+                    file.as_raw_handle(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    dacl,
+                    std::ptr::null(),
+                )
+            }
+        } else {
+            unsafe {
+                SetNamedSecurityInfoW(
+                    path_wide.as_ptr(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    dacl,
+                    std::ptr::null(),
+                )
+            }
         };
         if code == 0 {
             Ok(())

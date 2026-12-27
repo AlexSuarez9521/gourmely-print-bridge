@@ -1,0 +1,56 @@
+name: Windows service handover (executables only)
+on:
+  push:
+    branches: [feat/m649-service-020]
+
+permissions:
+  contents: read
+
+jobs:
+  handover:
+    if: github.repository == 'AlexSuarez9521/gourmely-print-bridge'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          path: candidate
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: 75b4cb1270b13888224152e144671a5d64987a14
+          path: legacy
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check transitions before building
+        working-directory: candidate
+        run: node --test tests/service-lab.test.mjs
+      - name: Build 0.1.9 then 0.2.0 from source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'service-target'
+          foreach ($revision in 'legacy', 'candidate') {
+            Push-Location $revision
+            npm ci
+            npm run build
+            Set-Location src-tauri
+            cargo build --release --locked --bin print-bridge --features tauri/custom-protocol
+            $output = Join-Path $env:RUNNER_TEMP "$revision.exe"
+            Copy-Item "$env:CARGO_TARGET_DIR/release/print-bridge.exe" $output
+            Get-FileHash $output
+            # Keep compiled dependencies only; never rely on checkout mtimes.
+            cargo clean --release --locked -p print-bridge
+            Pop-Location
+          }
+      - name: Exercise session, service recovery and automatic return (no MSI or reboot)
+        working-directory: candidate
+        shell: pwsh
+        env:
+          LAB_ENVIRONMENT: ${{ runner.environment }}
+        run: ./ops/service-lab.ps1
