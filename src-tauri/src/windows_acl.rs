@@ -228,16 +228,7 @@ pub fn interactive_user_sid() -> io::Result<String> {
     unique_active_sid(lookup?)
 }
 
-fn set_private_dacl(path: &Path, user_sid: &str, directory: bool) -> io::Result<()> {
-    apply_private_dacl(path, user_sid, directory, None)
-}
-
-fn apply_private_dacl(
-    path: &Path,
-    user_sid: &str,
-    directory: bool,
-    pinned: Option<&std::fs::File>,
-) -> io::Result<()> {
+fn private_sddl(user_sid: &str, directory: bool) -> io::Result<String> {
     if !user_sid.starts_with("S-1-")
         || !user_sid
             .bytes()
@@ -251,9 +242,22 @@ fn apply_private_dacl(
     let flags = if directory { "OICI" } else { "" };
     // OWNER RIGHTS suppresses an old owner's implicit WRITE_DAC. Grant only
     // READ_CONTROL there; the cashier, SYSTEM, and Administrators retain FA.
-    let sddl = format!(
+    Ok(format!(
         "D:P(A;{flags};FA;;;{user_sid})(A;{flags};FA;;;SY)(A;{flags};FA;;;BA)(A;{flags};RC;;;OW)"
-    );
+    ))
+}
+
+fn set_private_dacl(path: &Path, user_sid: &str, directory: bool) -> io::Result<()> {
+    apply_private_dacl(path, user_sid, directory, None)
+}
+
+fn apply_private_dacl(
+    path: &Path,
+    user_sid: &str,
+    directory: bool,
+    pinned: Option<&std::fs::File>,
+) -> io::Result<()> {
+    let sddl = private_sddl(user_sid, directory)?;
     let descriptor_text = wide(std::ffi::OsStr::new(&sddl));
     let mut descriptor = std::ptr::null_mut();
     // SAFETY: Windows parses the NUL-terminated SDDL into an owned descriptor.

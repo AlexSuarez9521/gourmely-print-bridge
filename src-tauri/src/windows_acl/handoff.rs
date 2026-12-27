@@ -45,6 +45,55 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
+    #[test]
+    fn clean_install_is_distinct_from_missing_data_during_a_migration() {
+        assert_eq!(plan(false, false, false).unwrap(), Setup::Provision);
+        assert_eq!(plan(true, false, false).unwrap(), Setup::Inspect);
+        assert_eq!(plan(true, true, false).unwrap(), Setup::Inspect);
+        assert_eq!(plan(false, false, true).unwrap(), Setup::Keep);
+        assert_eq!(plan(true, false, true).unwrap(), Setup::Keep);
+        assert_eq!(plan(true, true, true).unwrap(), Setup::Inspect);
+        for restore in [true, false] {
+            assert!(plan(false, true, restore).is_err());
+        }
+    }
+
+    #[test]
+    fn failed_fresh_write_does_not_poison_a_retry_or_replace_a_station() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("msi-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let live = root.join("station");
+        let stage = root.join("stage");
+        let install = |fail| {
+            provision_at(
+                &live,
+                &stage,
+                |dir| fs::create_dir(dir),
+                |dir| {
+                    fs::write(dir.join("config.json"), "fixture")?;
+                    if fail {
+                        Err(io::Error::other("disk full"))
+                    } else {
+                        Ok(())
+                    }
+                },
+                |src, dst| fs::rename(src, dst),
+            )
+        };
+        assert!(install(true).is_err());
+        assert!(!live.exists() && !stage.exists());
+        assert_eq!(plan(live.exists(), false, false).unwrap(), Setup::Provision);
+        install(false).unwrap();
+        fs::write(live.join("config.json"), "paired").unwrap();
+        assert!(install(false).is_err());
+        assert_eq!(fs::read(live.join("config.json")).unwrap(), b"paired");
+        assert!(!stage.exists());
+        fs::remove_file(live.join("config.json")).unwrap();
+        fs::remove_dir(live).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
     const OLD: &str = "S-1-5-21-1-2-3-1001";
     const SERVICE: &str = "S-1-5-80-12-34-56-78-90";
 
@@ -149,7 +198,7 @@ fn machine_dir() -> io::Result<std::path::PathBuf> {
         value
     };
     let dir = std::path::PathBuf::from(folder).join("GourmelyPrint");
-    if crate::config::data_dir().as_ref() != Some(&dir) || !super::exists_or_error(&dir)? {
+    if crate::config::data_dir().as_ref() != Some(&dir) {
         return Err(super::ambiguous_acl());
     }
     Ok(dir)
@@ -159,7 +208,8 @@ fn machine_dir() -> io::Result<std::path::PathBuf> {
 pub(crate) fn verify_service_dir() -> io::Result<String> {
     let dir = machine_dir()?;
     let service = service_sid()?;
-    if super::managed_user_sid(&dir)?.as_deref() != Some(&service)
+    if !super::exists_or_error(&dir)?
+        || super::managed_user_sid(&dir)?.as_deref() != Some(&service)
         || !super::exists_or_error(&dir.join("config.json"))?
     {
         return Err(super::ambiguous_acl());
@@ -210,9 +260,6 @@ pub(crate) fn transfer(restore: bool) -> io::Result<()> {
         return Err(ambiguous_acl());
     }
     let dir = machine_dir()?;
-    let root = pin(&dir, true)?;
-    let owner = managed_user_sid(&dir)?.ok_or_else(ambiguous_acl)?;
-    let service = service_sid()?;
     let (key, _) = RegKey::predef(HKEY_LOCAL_MACHINE).create_subkey_with_flags(
         r"SOFTWARE\GourmelyPrint\Migration",
         KEY_READ | KEY_WRITE | KEY_WOW64_64KEY,
@@ -223,6 +270,21 @@ pub(crate) fn transfer(restore: bool) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
+    let setup = plan(exists_or_error(&dir)?, saved.is_some(), restore)?;
+    if setup == Setup::Keep {
+        return Ok(());
+    }
+    let service = service_sid()?;
+    if setup == Setup::Provision {
+        return provision(&dir, &service);
+    }
+    let root = pin(&dir, true)?;
+    let owner = managed_user_sid(&dir)?.ok_or_else(ambiguous_acl)?;
+    if !restore && saved.is_none() && owner == service {
+        // Reinstall a previously provisioned service without inventing a cashier.
+        crate::config::read_for_service(&dir.join("config.json"))?;
+        return Ok(());
+    }
     let previous = cashier(&owner, &service, saved.as_deref(), restore)?;
     let target = if restore { previous } else { &service };
     if !exists_or_error(&dir.join("config.json"))? {
@@ -272,6 +334,114 @@ pub(crate) fn transfer(restore: bool) -> io::Result<()> {
     }
     if restore {
         key.delete_value(ORIGINAL)?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum Setup {
+    Provision,
+    Keep,
+    Inspect,
+}
+
+fn plan(exists: bool, checkpointed: bool, restore: bool) -> io::Result<Setup> {
+    match (exists, checkpointed, restore) {
+        (false, true, _) => Err(io::Error::other(
+            "missing station directory during migration",
+        )),
+        (_, false, true) => Ok(Setup::Keep),
+        (false, false, false) => Ok(Setup::Provision),
+        _ => Ok(Setup::Inspect),
+    }
+}
+
+// Never create credentials under the default ProgramData DACL, even briefly.
+// CreateDirectoryW fails if an unrelated user raced us to the fixed name.
+#[cfg(windows)]
+fn provision(dir: &std::path::Path, service: &str) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
+    let staging = dir.with_file_name(format!("GourmelyPrint.setup-{}", uuid::Uuid::new_v4()));
+    provision_at(
+        dir,
+        &staging,
+        |path| create_private_directory(path, service),
+        |path| {
+            crate::config::provision_service_settings(path)?;
+            crate::config::read_for_service(&path.join("config.json"))?;
+            Ok(())
+        },
+        |from, to| {
+            let source = super::wide(from.as_os_str());
+            let target = super::wide(to.as_os_str());
+            // SAFETY: both strings outlive the synchronous move. Same parent;
+            // never replace an existing destination, even if empty.
+            if unsafe { MoveFileExW(source.as_ptr(), target.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        },
+    )
+}
+
+fn provision_at(
+    live: &std::path::Path,
+    stage: &std::path::Path,
+    create: impl FnOnce(&std::path::Path) -> io::Result<()>,
+    fill: impl FnOnce(&std::path::Path) -> io::Result<()>,
+    publish: impl FnOnce(&std::path::Path, &std::path::Path) -> io::Result<()>,
+) -> io::Result<()> {
+    create(stage)?;
+    let result = fill(stage).and_then(|_| publish(stage, live));
+    if result.is_err() {
+        // Only our unpublished fixture. Never traverse or remove the live path.
+        let _ = std::fs::remove_file(stage.join("config.json"));
+        let _ = std::fs::remove_dir(stage);
+    }
+    result
+}
+
+#[cfg(windows)]
+fn create_private_directory(dir: &std::path::Path, service: &str) -> io::Result<()> {
+    use windows_sys::Win32::{
+        Foundation::LocalFree,
+        Security::{
+            Authorization::{
+                ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+            },
+            SECURITY_ATTRIBUTES,
+        },
+        Storage::FileSystem::CreateDirectoryW,
+    };
+    let name = super::wide(dir.as_os_str());
+    let sddl = super::private_sddl(service, true)?;
+    let text = super::wide(std::ffi::OsStr::new(&sddl));
+    let mut attrs = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: input strings are NUL terminated, attrs owns the returned
+    // descriptor through directory creation and releases it on both paths.
+    unsafe {
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            text.as_ptr(),
+            SDDL_REVISION_1,
+            &mut attrs.lpSecurityDescriptor,
+            std::ptr::null_mut(),
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let made = CreateDirectoryW(name.as_ptr(), &attrs);
+        let err = io::Error::last_os_error();
+        LocalFree(attrs.lpSecurityDescriptor);
+        if made == 0 {
+            return Err(err);
+        }
+    }
+    if super::managed_user_sid(dir)?.as_deref() != Some(service) {
+        return Err(super::ambiguous_acl());
     }
     Ok(())
 }

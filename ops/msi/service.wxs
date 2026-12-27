@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi" xmlns:util="http://schemas.microsoft.com/wix/UtilExtension">
+  <Product Id="*" Name="GourmelyPrint Bridge" Manufacturer="GourmelyHub"
+           Version="$(var.Version)" Language="3082" Codepage="1252"
+           UpgradeCode="12baec8a-ee4c-5a9a-ab76-9574525c0beb">
+    <Package InstallerVersion="500" InstallScope="perMachine" Compressed="yes" />
+    <MediaTemplate EmbedCab="yes" />
+    <!-- Same product family as the Spanish x64 Tauri MSI. Remove inside the transaction. -->
+    <MajorUpgrade Schedule="afterInstallInitialize" MigrateFeatures="no"
+                  DowngradeErrorMessage="Ya está instalada una versión más reciente." />
+    <Condition Message="Se requiere Windows de 64 bits con reversión habilitada.">VersionNT64 AND NOT RollbackDisabled</Condition>
+    <Property Id="ExistingService">
+      <RegistrySearch Id="RegisteredImage" Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\GourmelyPrint"
+                      Name="ImagePath" Type="raw" Win64="yes" />
+    </Property>
+    <Condition Message="Ya existe el servicio GourmelyPrint.">Installed OR NOT ExistingService</Condition>
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="BridgeFolder" Name="GourmelyPrint Bridge">
+          <Component Id="Bridge" Guid="46f87398-9c96-477a-a2d7-a276f6b232e3" Win64="yes">
+            <File Id="BridgeExe" Name="print-bridge.exe" Source="$(var.Exe)" KeyPath="yes">
+              <Shortcut Id="Viewer" Directory="ProgramMenuFolder" Name="GourmelyPrint Bridge"
+                        WorkingDirectory="BridgeFolder" Advertise="yes" />
+            </File>
+            <ServiceInstall Id="Register" Name="GourmelyPrint" DisplayName="GourmelyPrint"
+                            Type="ownProcess" Start="auto" ErrorControl="normal" Vital="yes"
+                            Account="NT SERVICE\GourmelyPrint" Arguments="--service">
+              <ServiceDependency Id="Spooler" />
+              <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart"
+                                  ThirdFailureActionType="none" RestartServiceDelayInSeconds="5" ResetPeriodInDays="1" />
+            </ServiceInstall>
+            <ServiceControl Id="Control" Name="GourmelyPrint" Start="install"
+                            Stop="both" Remove="uninstall" Wait="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder" />
+    </Directory>
+    <Feature Id="Print" Title="GourmelyPrint" Level="1" Absent="disallow">
+      <ComponentRef Id="Bridge" />
+    </Feature>
+
+    <!-- Detect only. Never request shutdown, terminate a job or accept a pending reboot. -->
+    <util:CloseApplication Id="DetectBusy" Target="print-bridge.exe" Property="LegacyBusy"
+                           CloseMessage="no" RebootPrompt="no">NOT Installed</util:CloseApplication>
+    <CustomAction Id="BlockBusy" Error="Cierra GourmelyPrint Bridge antes de instalar el servicio." />
+    <CustomAction Id="UndoTransfer" FileKey="BridgeExe" ExeCommand="service-restore" Execute="rollback" Impersonate="no" Return="check" />
+    <CustomAction Id="Transfer" FileKey="BridgeExe" ExeCommand="service-transfer" Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="UndoRestore" FileKey="BridgeExe" ExeCommand="service-transfer" Execute="rollback" Impersonate="no" Return="check" />
+    <CustomAction Id="Restore" FileKey="BridgeExe" ExeCommand="service-restore" Execute="deferred" Impersonate="no" Return="check" />
+
+    <InstallExecuteSequence>
+      <Custom Action="WixCloseApplications" Before="BlockBusy">NOT Installed</Custom>
+      <Custom Action="BlockBusy" Before="InstallValidate">NOT Installed AND LegacyBusy</Custom>
+      <!-- Queue the inverse first so a partially completed ACL change is covered. -->
+      <Custom Action="UndoRestore" After="StopServices">Installed AND $Bridge=2</Custom>
+      <Custom Action="Restore" After="UndoRestore">Installed AND $Bridge=2</Custom>
+      <Custom Action="UndoTransfer" After="InstallServices">NOT Installed AND $Bridge=3</Custom>
+      <Custom Action="Transfer" After="UndoTransfer">NOT Installed AND $Bridge=3</Custom>
+    </InstallExecuteSequence>
+  </Product>
+</Wix>

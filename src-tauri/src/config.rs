@@ -333,10 +333,23 @@ pub struct SettingsStore {
     acl_user_sid: Option<String>,
 }
 
+#[cfg(windows)]
+pub(crate) fn provision_service_settings(dir: &std::path::Path) -> std::io::Result<()> {
+    let settings = Settings {
+        local_secret: Some(
+            generate_secret().map_err(|_| std::io::Error::other("secure random unavailable"))?,
+        ),
+        ..Settings::default()
+    };
+    let mut file = std::fs::File::create_new(dir.join("config.json"))?;
+    serde_json::to_writer_pretty(&mut file, &settings)?;
+    file.sync_all()
+}
+
 // A service handover is not first-run enrollment. Read once, fail closed,
 // and never write new credentials during an upgrade or recovery.
 #[cfg(any(test, windows))]
-fn read_for_service(path: &std::path::Path) -> std::io::Result<Settings> {
+pub(crate) fn read_for_service(path: &std::path::Path) -> std::io::Result<Settings> {
     let invalid = || {
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,

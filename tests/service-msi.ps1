@@ -1,0 +1,51 @@
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+function Check($ok) { if (!$ok) { throw "Failed at line $($MyInvocation.ScriptLineNumber)" } }
+function Reject($action) {
+    try { & $action } catch { return }
+    throw "Expected refusal at line $($MyInvocation.ScriptLineNumber)"
+}
+
+[xml]$xml = Get-Content ops/msi/service.wxs -Raw
+$product = $xml.Wix.Product
+Check ($product.UpgradeCode -eq '12baec8a-ee4c-5a9a-ab76-9574525c0beb' -and
+    $product.MajorUpgrade.Schedule -eq 'afterInstallInitialize' -and $product.Language -eq '3082')
+$folder = $product.Directory.Directory | Where-Object Id -ceq ProgramFiles64Folder
+Check ($folder.Id -ceq 'ProgramFiles64Folder' -and $folder.Directory.Name -ceq 'GourmelyPrint Bridge')
+$component = $folder.Directory.Component
+Check ($component.File.Name -ceq 'print-bridge.exe' -and $component.File.KeyPath -eq 'yes')
+$service = $component.ServiceInstall
+Check ($service.Type -eq 'ownProcess' -and $service.Start -eq 'auto' -and
+    $service.Account -ceq 'NT SERVICE\GourmelyPrint' -and $service.Arguments -ceq '--service' -and
+    $service.ServiceDependency.Id -eq 'Spooler' -and $service.ServiceConfig.FirstFailureActionType -eq 'restart')
+Check ($component.ServiceControl.Remove -eq 'uninstall' -and $component.ServiceControl.Wait -eq 'yes')
+Check ($product.CloseApplication.CloseMessage -eq 'no' -and !$product.CloseApplication.HasAttribute('TerminateProcess'))
+$sequence = $product.InstallExecuteSequence.Custom
+function Action($name) { $sequence | Where-Object Action -eq $name }
+Check ((Action 'WixCloseApplications').Before -ceq 'BlockBusy' -and (Action 'BlockBusy').Before -ceq 'InstallValidate')
+foreach ($spec in @(
+    'UndoTransfer InstallServices rollback service-restore', 'Transfer UndoTransfer deferred service-transfer',
+    'UndoRestore StopServices rollback service-transfer', 'Restore UndoRestore deferred service-restore'
+)) {
+    $id, $after, $mode, $verb = $spec.Split(' ')
+    $ca = $product.CustomAction | Where-Object Id -eq $id
+    Check ($ca.FileKey -eq $component.File.Id -and $ca.Impersonate -eq 'no' -and
+        $ca.Execute -eq $mode -and $ca.ExeCommand -ceq $verb -and $ca.Return -eq 'check')
+    Check ((Action $id).After -ceq $after)
+}
+foreach ($file in Get-ChildItem ops/msi/*.ps1) {
+    $issues = $null
+    [void][Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$issues)
+    Check ($issues.Count -eq 0)
+}
+. ./ops/msi/checks.ps1
+Assert-Transaction 0 $false ''
+Assert-Transaction 1603 $true 'Action ended 19:33:01: BlockBusy. Return value 3.'
+Reject { Assert-Transaction 0 $true '' }
+Reject { Assert-Transaction 1603 $true 'unrelated' }
+Reject { Assert-Transaction 3010 $false '' }
+Reject { Assert-Transaction 1603 $false '' }
+# Never call the live lab here, even on hosted CI.
+. ./ops/lab-handover.ps1
+Reject { Assert-LabRunner @{} $true }
+Write-Host 'MSI probes passed'

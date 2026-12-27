@@ -1,0 +1,61 @@
+name: Windows service MSI rehearsal
+on:
+  push:
+    branches: [feat/m649-service-020]
+
+permissions:
+  contents: read
+
+jobs:
+  msi:
+    if: github.repository == 'AlexSuarez9521/gourmely-print-bridge'
+    runs-on: windows-latest
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          path: candidate
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          path: legacy
+          ref: 75b4cb1270b13888224152e144671a5d64987a14
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check installer contracts
+        working-directory: candidate
+        run: node --test tests/service-msi.test.mjs
+      - name: Build stock 0.1.9 and service MSI, exercise Windows handle sharing
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'msi-target'
+          $config = Join-Path $env:RUNNER_TEMP 'legacy.json'
+          '{"bundle":{"createUpdaterArtifacts":false}}' | Set-Content $config -Encoding utf8NoBOM
+          Push-Location legacy
+          npm ci
+          npm run tauri -- build --bundles msi --config "$config"
+          $old = @(Get-ChildItem "$env:CARGO_TARGET_DIR/release/bundle/msi/*.msi")
+          if ($old.Count -ne 1) { throw 'Expected one legacy package' }
+          Copy-Item $old[0].FullName "$env:RUNNER_TEMP/legacy.msi"
+          cargo clean --manifest-path src-tauri/Cargo.toml --release --locked -p print-bridge
+          Pop-Location
+          Set-Location candidate
+          npm ci
+          npm run build
+          Push-Location src-tauri
+          cargo test --release --locked --lib windows_acl::handoff::tests
+          cargo build --release --locked --bin print-bridge --features tauri/custom-protocol
+          Pop-Location
+          ./ops/msi/build.ps1 -Wix "$env:LOCALAPPDATA/tauri/WixTools-3.14.1" -Exe "$env:CARGO_TARGET_DIR/release/print-bridge.exe" -OutputDirectory $env:RUNNER_TEMP
+      - name: Clean install, busy refusal, upgrade and timed return
+        shell: pwsh
+        working-directory: candidate
+        env:
+          LAB_ENVIRONMENT: ${{ runner.environment }}
+        run: ./ops/msi/lab.ps1

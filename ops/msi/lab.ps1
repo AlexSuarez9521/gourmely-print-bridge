@@ -1,0 +1,149 @@
+# Disposable hosted runner only. No external station, printer or spool requests.
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+. "$PSScriptRoot/../lab-handover.ps1"
+Assert-LabRunner ([Environment]::GetEnvironmentVariables()) $IsWindows
+. "$PSScriptRoot/checks.ps1"
+
+$exe = Join-Path $env:ProgramFiles 'GourmelyPrint Bridge\print-bridge.exe'
+$data = Join-Path $env:ProgramData 'GourmelyPrint'
+$config = Join-Path $data 'config.json'
+$checkpoint = 'HKLM:\SOFTWARE\GourmelyPrint\Migration'
+$account = 'NT SERVICE\GourmelyPrint'
+
+function Previous {
+    if (Test-Path $checkpoint) { (Get-Item $checkpoint).GetValue('PreviousPrincipal') }
+}
+function Service { Get-CimInstance Win32_Service -Filter "Name='GourmelyPrint'" }
+function AclSnapshot { (Get-Acl $data).Sddl + '|' + (Get-Acl $config).Sddl }
+function Registered {
+    foreach ($key in Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall') {
+        if ($key.GetValue('DisplayName') -eq 'GourmelyPrint Bridge') { $key.GetValue('DisplayVersion') }
+    }
+}
+function Assert-Version($expected) {
+    $versions = @(Registered)
+    if ($versions.Count -ne 1 -or $versions[0] -notin @($expected, "$expected.0")) {
+        throw "Expected exactly one registered product ($expected); found $versions"
+    }
+}
+function Assert-Absent {
+    if ((Registered) -or (Service) -or (Test-Path $exe) -or (Previous) -or
+        (Get-Process print-bridge -ErrorAction SilentlyContinue) -or
+        (Get-NetTCPConnection -LocalPort 8181 -State Listen -ErrorAction SilentlyContinue)) {
+        throw 'Existing bridge, service, listener or checkpoint'
+    }
+}
+
+function Transaction($package, [switch]$Remove, [switch]$Busy) {
+    $verb = if ($Remove) { '/x' } else { '/i' }
+    $file = Join-Path $env:RUNNER_TEMP "$package.msi"
+    $log = Join-Path $env:RUNNER_TEMP "$([guid]::NewGuid()).log"
+    $p = Start-Process msiexec.exe -ArgumentList "$verb `"$file`" /qn /norestart /l*v `"$log`"" -PassThru
+    if (!$p.WaitForExit(120000)) { throw "MSI timeout: $package $verb" }
+    $details = Get-Content $log -Raw
+    try {
+        Assert-Transaction $p.ExitCode $Busy.IsPresent $details
+    } catch {
+        # Keep raw logs private; identify the failed action and numerical errors.
+        [regex]::Matches($details, '(?m)Action ended [^\r\n]+Return value 3\.|Error \d{4}\.') |
+            ForEach-Object { Write-Host $_.Value }
+        throw
+    }
+    Write-Host "$verb $package MSI status $($p.ExitCode), busy refusal=$Busy"
+}
+
+function Healthy($version, [bool]$paired, $prior = 0) {
+    Assert-Version $version
+    $PSNativeCommandUseErrorActionPreference = $false
+    $name = 'localhost.gourmelyhub.busticco.com'
+    for ($i = 0; $i -lt 50; $i++) {
+        Start-Sleep -Milliseconds 500
+        $raw = curl.exe --silent --fail --max-time 2 --noproxy '*' --resolve "$($name):8181:127.0.0.1" "https://$($name):8181/health"
+        if ($LASTEXITCODE) { continue }
+        $health = $raw | ConvertFrom-Json
+        $workers = @(Get-Process print-bridge)
+        $worker = $workers[0]
+        if ($workers.Count -ne 1 -or $worker.Id -eq $prior -or $worker.Path -ne $exe -or
+            (Get-NetTCPConnection -LocalPort 8181 -State Listen).OwningProcess -ne $worker.Id -or
+            $health.version -cne $version -or $health.ok -isnot [bool] -or !$health.ok -or
+            $health.relay.paired -isnot [bool] -or $health.relay.paired -ne $paired -or
+            $health.local_print_intents.ok -isnot [bool] -or !$health.local_print_intents.ok) {
+            throw 'Wrong engine, pairing or ledger'
+        }
+        if ($paired -and (Get-FileHash $config).Hash -cne $configHash) { throw 'Station settings changed' }
+        if ($version -eq '0.2.0') {
+            $svc = Service
+            if ($svc.State -eq 'Start Pending') { continue }
+            if ($svc.State -ne 'Running' -or $svc.ProcessId -ne $worker.Id -or $worker.SessionId -ne 0 -or
+                $svc.PathName -ne ('"' + $exe + '" --service') -or $svc.StartName -ne $account -or
+                $svc.StartMode -ne 'Auto' -or $health.configuration_security -or
+                'Spooler' -notin (Get-Service GourmelyPrint).ServicesDependedOn.Name) {
+                throw 'Unexpected SCM configuration or ACL warning'
+            }
+        } elseif ((Service) -or $worker.Id -ne $legacy.Id -or (Previous) -or (AclSnapshot) -cne $acl) {
+            throw 'Legacy process or restored identity mismatch'
+        }
+        Write-Host "$version healthy; PID $($worker.Id), paired=$paired, ACL warning=$([bool]$health.configuration_security)"
+        return $worker
+    }
+    throw "No trusted local health from $version"
+}
+
+Assert-Absent
+if ((Test-Path $data) -or (Test-Path $checkpoint) -or (Test-Path (Split-Path $exe))) { throw 'Fresh runner required' }
+# The stock desktop checks for a public update on startup. Confine only this image.
+New-NetFirewallRule -DisplayName 'Disposable bridge egress guard' -Profile Any `
+    -Program $exe -Direction Outbound -Action Block `
+    -Protocol TCP -RemotePort 80,443 | Out-Null
+Transaction service
+$fresh = Healthy '0.2.0' $false
+if ((Previous) -or !(Test-Path $config)) { throw 'Invalid clean installation' }
+$fresh.Kill()
+if (!$fresh.WaitForExit(10000)) { throw 'Injected crash did not stop process' }
+Healthy '0.2.0' $false $fresh.Id | Out-Null
+Transaction service -Remove
+Assert-Absent
+# Preserve the unpaired fixture under its private DACL, on the same volume.
+Rename-Item -LiteralPath $data -NewName "GourmelyPrint-fresh-$([guid]::NewGuid())"
+
+Transaction legacy
+Assert-Version '0.1.9'
+$oldHash = (Get-FileHash $exe).Hash
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+if ($sid -notmatch '^S-1-5-21-\d+-\d+-\d+-\d+$') { throw 'Missing fixture SID' }
+New-Item -ItemType Directory $data | Out-Null
+$dirAcl = [Security.AccessControl.DirectorySecurity]::new()
+$dirAcl.SetSecurityDescriptorSddlForm("D:P(A;OICI;FA;;;$sid)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;RC;;;OW)")
+Set-Acl -LiteralPath $data -AclObject $dirAcl
+@{
+    serverUrl = 'http://127.0.0.1:1'; localAuth = 'secret'; label = 'MSI fixture'
+    stationToken = [guid]::NewGuid().ToString('N'); localSecret = [guid]::NewGuid().ToString('N')
+    defaultPrinter = 'Unattached-MSI-Fixture'; roles = @()
+    stationId = [guid]::NewGuid().ToString(); tenantId = [guid]::NewGuid().ToString(); branchId = [guid]::NewGuid().ToString()
+} | ConvertTo-Json | Set-Content $config -Encoding utf8NoBOM
+$fileAcl = [Security.AccessControl.FileSecurity]::new()
+$fileAcl.SetSecurityDescriptorSddlForm("D:P(A;;FA;;;$sid)(A;;FA;;;SY)(A;;FA;;;BA)(A;;RC;;;OW)")
+Set-Acl -LiteralPath $config -AclObject $fileAcl
+$configHash = (Get-FileHash $config).Hash
+$acl = AclSnapshot
+$legacy = Start-Process $exe -PassThru
+Healthy '0.1.9' $true | Out-Null
+Transaction service -Busy
+Healthy '0.1.9' $true | Out-Null
+$legacy.Kill()
+if (!$legacy.WaitForExit(10000)) { throw 'Legacy did not exit' }
+Transaction service
+if ((Previous) -cne $sid) { throw 'No exact rollback principal' }
+Healthy '0.2.0' $true | Out-Null
+$timer = [Diagnostics.Stopwatch]::StartNew()
+Transaction service -Remove
+Assert-Absent
+if ((AclSnapshot) -cne $acl -or (Get-FileHash $config).Hash -cne $configHash) { throw 'Unsafe return to legacy' }
+Transaction legacy
+if ((Get-FileHash $exe).Hash -cne $oldHash) { throw 'Legacy image changed' }
+$legacy = Start-Process $exe -PassThru
+Healthy '0.1.9' $true | Out-Null
+Write-Host "MSI removal through healthy 0.1.9: $($timer.ElapsedMilliseconds) ms. Reboot and physical printing NOT tested."
+$legacy.Kill()
+if (!$legacy.WaitForExit(10000)) { throw 'Restored process did not exit' }
