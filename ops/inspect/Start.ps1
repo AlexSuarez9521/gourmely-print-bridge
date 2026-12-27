@@ -10,6 +10,7 @@ if (![Environment]::Is64BitProcess) { throw 'Use x64 PowerShell' }
 $dir = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'GmlyReadProbe'
 $service = 'GmlyReadProbe'
 $exe = Join-Path $dir 'Inspect.exe'
+$part = Join-Path $dir 'Inspect.part'
 $stamp = Join-Path $dir 'owner.txt'
 $result = Join-Path $dir 'outcome.txt'
 $source = Join-Path $PSScriptRoot 'Inspect.exe'
@@ -19,6 +20,12 @@ if ((Test-Path -LiteralPath $dir) -or (Get-CimInstance Win32_Service -Filter "Na
 }
 if ($QueueA -eq $QueueB) { throw 'Two different local aliases required' }
 
+function Stage-Inspector($Source,$Partial,$Destination,$Expected) {
+    # A short copy can never occupy the service path or fail the owner's digest check.
+    [IO.File]::Copy($Source,$Partial)
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Partial).Hash -ine $Expected) { throw 'Staged hash mismatch' }
+    [IO.File]::Move($Partial,$Destination)
+}
 function Assert-Outcome([uint32]$ExpectedPid,[string]$Value) {
     $state = '(opened|not-listed|visible-not-opened|invalid|unknown)'
     if ($Value -cnotmatch ("\A$ExpectedPid $state $state\z")) { throw 'No valid inspection result' }
@@ -31,8 +38,7 @@ $controller = $null
 $null = New-Item -ItemType Directory -Path $dir
 try {
     [IO.File]::WriteAllText($stamp,('GmlyReadProbe/v1:' + $Sha256))
-    [IO.File]::Copy($source,$exe)
-    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash -ine $Sha256) { throw 'Staged hash mismatch' }
+    Stage-Inspector $source $part $exe $Sha256
     $account = 'NT AUTHORITY\LocalService'
     $cmd = 'create ' + $service + ' binPath= "\"' + $exe + '\"" start= demand obj= "' + $account + '"'
     $sc = Start-Process -FilePath "$env:SystemRoot\System32\sc.exe" -ArgumentList $cmd -Wait -PassThru -NoNewWindow

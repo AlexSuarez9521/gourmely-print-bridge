@@ -39,4 +39,33 @@ foreach ($wrong in '', 'other', ('GmlyReadProbe/v1:' + ('b' * 64))) {
     try { Assert-Owner $wrong $hash; throw 'unsafe removal' }
     catch { if ($_.Exception.Message -ne 'Missing or mismatched probe owner') { throw } }
 }
+$stage = $start.Ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Stage-Inspector'},$true)
+if (!$stage) { throw 'Missing staging guard' }
+. ([scriptblock]::Create($stage.Extent.Text))
+$discard = $undo.Ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Remove-Staging'},$true)
+if (!$discard) { throw 'Missing discard guard' }
+. ([scriptblock]::Create($discard.Extent.Text))
+$fixture = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $fixture
+$part = Join-Path $fixture 'Inspect.part'
+$exe = Join-Path $fixture 'Inspect.exe'
+try {
+    $inputFile = "$root/Inspect.cs"
+    try { Stage-Inspector $inputFile $part $exe $hash; throw 'corrupt copy accepted' }
+    catch { if ($_.Exception.Message -ne 'Staged hash mismatch') { throw } }
+    if (Test-Path -LiteralPath $exe) { throw 'corrupt executable published' }
+    Remove-Staging $part
+    if (Test-Path -LiteralPath $part) { throw 'corrupt copy left behind' }
+    [IO.File]::WriteAllText($part,'partial')
+    Remove-Staging $part
+    if (Test-Path -LiteralPath $part) { throw 'partial copy left behind' }
+    $good = (Get-FileHash -Algorithm SHA256 -LiteralPath $inputFile).Hash
+    Stage-Inspector $inputFile $part $exe $good
+    if (Test-Path -LiteralPath $part) { throw 'verified copy left behind' }
+    Assert-Owner ('GmlyReadProbe/v1:' + $good) (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash
+} finally {
+    [IO.File]::Delete($part)
+    [IO.File]::Delete($exe)
+    [IO.Directory]::Delete($fixture,$false)
+}
 Write-Output 'inspection controls passed'

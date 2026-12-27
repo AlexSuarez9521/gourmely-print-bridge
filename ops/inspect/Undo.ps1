@@ -1,6 +1,9 @@
 #Requires -RunAsAdministrator
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+function Remove-Staging($Partial) {
+    [IO.File]::Delete($Partial)
+}
 function Assert-Owner([string]$Marker,[string]$Hash) {
     if ($Marker -cnotmatch '\AGmlyReadProbe/v1:[a-fA-F0-9]{64}\z' -or
         ($Hash -and $Marker -ine ("GmlyReadProbe/v1:" + $Hash))) {
@@ -15,6 +18,7 @@ function Assert-Service($Instance,$Expected) {
 if (![Environment]::Is64BitProcess) { throw 'Use x64 PowerShell' }
 $dir = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'GmlyReadProbe'
 $exe = Join-Path $dir 'Inspect.exe'
+$part = Join-Path $dir 'Inspect.part'
 $stamp = Join-Path $dir 'owner.txt'
 $result = Join-Path $dir 'outcome.txt'
 $name = 'GmlyReadProbe'
@@ -27,7 +31,7 @@ if (!(Test-Path -LiteralPath $dir)) {
 }
 foreach ($file in @((Get-Item -LiteralPath $dir -Force)) + @(Get-ChildItem -LiteralPath $dir -Force)) {
     if (($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-        ($file.FullName -notin $dir,$exe,$result,$stamp)) { throw 'Unexpected probe files' }
+        ($file.FullName -notin $dir,$exe,$result,$stamp,$part)) { throw 'Unexpected probe files' }
 }
 if (!(Test-Path -LiteralPath $stamp -PathType Leaf)) { throw 'Missing probe marker' }
 $digest = ''
@@ -51,6 +55,7 @@ if ($svc) {
     }
     if (Get-CimInstance Win32_Service -Filter $filter) { throw 'Service still present' }
 }
+Remove-Staging $part
 [IO.File]::Delete($result)
 [IO.File]::Delete($exe)
 [IO.File]::Delete($stamp)
