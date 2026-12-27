@@ -181,9 +181,9 @@ function Get-ServedExpiry {
     } finally { $tls.Dispose(); $tcp.Dispose() }
 }
 
-# Both versions must answer alike: Windows accepted the job, with its number.
-function Assert-Accepted($reply, [string]$id, [int]$job) {
-    if ($reply.id -cne $id -or $reply.ok -isnot [bool] -or !$reply.ok -or $reply.jobId -ne $job) {
+# Both versions must answer alike: accepted, same intent, and the constant job 0 that 0.1.7 reports.
+function Assert-Accepted($reply, [string]$id, [string]$intent) {
+    if ($reply.id -cne $id -or $reply.ok -isnot [bool] -or !$reply.ok -or $reply.jobId -ne 0 -or $reply.printIntentId -cne $intent) {
         throw "Unexpected reply: $($reply | ConvertTo-Json -Compress)"
     }
 }
@@ -213,7 +213,7 @@ function Test-Queue([string]$version) {
         }
         $jobs = @(Get-PrintJob -PrinterName $queue)
         if ($jobs.Count -ne 1 -or $jobs[0].DocumentName -notlike 'GourmelyPrint *') { throw 'Expected one paused job' }
-        Assert-Accepted $response 'first' $jobs[0].ID
+        Assert-Accepted $response 'first' $marker
         Record "$version accepted one waiting document"
         Restart-Service Spooler -ErrorAction Stop
         Check-Health $version
@@ -233,7 +233,7 @@ function Test-Queue([string]$version) {
         $payload.id = 'replay'
         $replay = [LabSocket]::Send($name, $fixture.localSecret, ($payload | ConvertTo-Json -Compress)).GetAwaiter().GetResult() | ConvertFrom-Json
         Start-Sleep -Seconds 5
-        Assert-Accepted $replay 'replay' $jobs[0].ID
+        Assert-Accepted $replay 'replay' $marker
         if ($listener.Pending() -or
             @(Get-PrintJob -PrinterName $queue).Count -ne 0) { throw 'Duplicate output or unstable response' }
         Check-Health $version
