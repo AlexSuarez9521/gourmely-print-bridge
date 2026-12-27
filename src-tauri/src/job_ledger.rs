@@ -641,10 +641,18 @@ mod tests {
     use super::*;
 
     fn temp_path(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("gmly-ledger-{name}"));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = std::env::temp_dir().join(format!("gmly-ledger-{name}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir.join("print-jobs.jsonl")
+    }
+
+    #[test]
+    fn concurrent_crash_fixtures_do_not_remove_each_others_history() {
+        let a = temp_path("coexist");
+        std::fs::write(&a, b"claim").unwrap();
+        let b = temp_path("coexist");
+        assert_ne!(a, b);
+        assert_eq!(std::fs::read(a).unwrap(), b"claim");
     }
 
     #[test]
