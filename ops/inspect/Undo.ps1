@@ -1,6 +1,9 @@
 #Requires -RunAsAdministrator
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+# Windows PowerShell 5.1 may not have loaded the service types in a fresh shell.
+Add-Type -AssemblyName System.ServiceProcess -ErrorAction Stop
+$null = [System.ServiceProcess.ServiceController]
 function Remove-Staging($Partial) {
     [IO.File]::Delete($Partial)
 }
@@ -41,7 +44,7 @@ if ($svc) {
     Assert-Service $svc $exe
     if ($svc.State -ne 'Stopped') {
         $process = Get-Process -Id $svc.ProcessId -ErrorAction SilentlyContinue
-        $control = [ServiceProcess.ServiceController]::new($name)
+        $control = [System.ServiceProcess.ServiceController]::new($name)
         try {
             if ($control.Status -ne 'StopPending') { $control.Stop() }
             $control.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(15))

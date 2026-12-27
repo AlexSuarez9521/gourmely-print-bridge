@@ -42,3 +42,23 @@ test("compile the service and exercise alias selection and isolated cleanup cont
   assert.equal(r.status,0,r.stderr);
   assert.match(r.stdout,/inspection controls passed/);
 });
+
+for (const file of ["Start", "Undo"]) {
+  test(file + " resolves its own service controller before touching resources", () => {
+    const script = read("ops/inspect/" + file + ".ps1");
+    const load = "Add-Type -AssemblyName System.ServiceProcess -ErrorAction Stop";
+    const check = "$null = [System.ServiceProcess.ServiceController]";
+    const preflight = load + "\n" + check;
+    const normalized = script.replaceAll("\r\n", "\n");
+    assert.ok(normalized.includes("\n" + preflight + "\n"), "missing service assembly preflight");
+    assert.ok(normalized.indexOf(preflight) < normalized.indexOf("$dir ="));
+    assert.match(script, /\[System\.ServiceProcess\.ServiceController\]::new\(/);
+    // A separate process, not the test that compiles the service. No service is opened.
+    const shell = process.platform === "win32" ? "powershell.exe" : "pwsh";
+    const r = spawnSync(shell, ["-NoProfile", "-NonInteractive", "-Command",
+      "$ErrorActionPreference = 'Stop'\n" + preflight + "\n[System.ServiceProcess.ServiceController].FullName"],
+      { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), "System.ServiceProcess.ServiceController");
+  });
+}

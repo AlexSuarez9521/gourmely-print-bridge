@@ -6,6 +6,9 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+# Windows PowerShell 5.1 may not have loaded the service types in a fresh shell.
+Add-Type -AssemblyName System.ServiceProcess -ErrorAction Stop
+$null = [System.ServiceProcess.ServiceController]
 if (![Environment]::Is64BitProcess) { throw 'Use x64 PowerShell' }
 $dir = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'GmlyReadProbe'
 $service = 'GmlyReadProbe'
@@ -52,7 +55,7 @@ try {
     $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'Write','Allow'))
     Set-Acl -LiteralPath $result -AclObject $acl
 
-    $controller = [ServiceProcess.ServiceController]::new($service)
+    $controller = [System.ServiceProcess.ServiceController]::new($service)
     $controller.Start([string[]]@($QueueA,$QueueB))
     $controller.WaitForStatus('Running',[TimeSpan]::FromSeconds(15))
     $svc = Get-CimInstance Win32_Service -Filter "Name='$service'"
