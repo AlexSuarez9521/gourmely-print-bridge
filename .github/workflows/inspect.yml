@@ -1,0 +1,49 @@
+name: Session zero visibility only
+on:
+  push:
+    branches: [lab/m355-inspect]
+
+permissions:
+  contents: read
+
+jobs:
+  inspection:
+    if: github.repository == 'AlexSuarez9521/gourmely-print-bridge'
+    runs-on: windows-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: node --test tests/inspect.test.mjs
+      - name: Verify visibility and removal
+        shell: powershell
+        env:
+          LAB_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          if ($env:LAB_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted VM only' }
+          Set-Location ops/inspect
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /target:exe /r:System.ServiceProcess.dll /out:Inspect.exe Inspect.cs
+          if ($LASTEXITCODE) { throw 'Build failed' }
+          $hash = (Get-FileHash Inspect.exe -Algorithm SHA256).Hash
+          $hash | Set-Content SHA256.txt -Encoding Ascii
+          Write-Host "SHA256 $hash"
+          $visible = Get-Printer | Where-Object { $_.Name -notmatch '[\\/:,]' } | Select-Object -First 1
+          if (!$visible) { throw 'No pre-existing printer for positive control' }
+          $proof = [Collections.Generic.List[string]]::new()
+          & .\Start.ps1 -Sha256 $hash -QueueA $visible.Name -QueueB ('Absent' + [guid]::NewGuid().ToString('N')) |
+            ForEach-Object { Write-Host $_; $proof.Add([string]$_) }
+          if ('LocalService session 0' -cnotin $proof -or 'A opened' -cnotin $proof -or
+              'B not-listed' -cnotin $proof -or 'Inspector removed' -cnotin $proof) { throw 'Incomplete evidence' }
+          if ((& .\Undo.ps1) -cne 'Already clean') { throw 'Second cleanup failed' }
+          if ((Get-FileHash Inspect.exe -Algorithm SHA256).Hash -cne $hash) { throw 'Hash changed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inspect-only-${{ github.sha }}
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            ops/inspect/Inspect.exe
+            ops/inspect/SHA256.txt
+            ops/inspect/Start.ps1
+            ops/inspect/Undo.ps1
