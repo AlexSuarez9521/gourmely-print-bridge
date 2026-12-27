@@ -1,0 +1,23 @@
+name: Job notice negative controls
+on:
+  push:
+    branches: [lab/m355-notices]
+
+permissions:
+  contents: read
+
+jobs:
+  notices:
+    if: github.repository == 'AlexSuarez9521/gourmely-print-bridge' && github.ref == 'refs/heads/lab/m355-notices'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: node --test tests/job-notices.test.mjs
+      - name: Observe six isolated synthetic jobs
+        shell: pwsh
+        env:
+          LAB_ENVIRONMENT: ${{ runner.environment }}
+        run: ./ops/notices/Run.ps1
