@@ -1,0 +1,56 @@
+name: Virtual queue observation
+on:
+  push:
+    branches: [lab/m355-night]
+
+permissions:
+  contents: read
+
+jobs:
+  rehearsal:
+    if: github.repository == 'AlexSuarez9521/gourmely-print-bridge'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: node --test tests/virtual-queue.test.mjs
+      - name: Build and exercise the exact x64 probe
+        shell: powershell
+        env:
+          LAB_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          if ($env:LAB_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted VM only' }
+          Set-Location ops/virtual
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /target:exe /r:System.ServiceProcess.dll /out:Probe.exe Probe.cs
+          if ($LASTEXITCODE) { throw 'Build failed' }
+          $hash = (Get-FileHash Probe.exe -Algorithm SHA256).Hash
+          $hash | Set-Content SHA256.txt -Encoding Ascii
+          Write-Output "SHA256 $hash"
+          $driver = 'Generic / Text Only'
+          if (!(Get-PrinterDriver | Where-Object Name -CEQ $driver)) { Add-PrinterDriver -Name $driver }
+          $fixture = 'GmlyReader' + [guid]::NewGuid().ToString('N')
+          try {
+            Add-Printer -Name $fixture -PortName 'FILE:' -DriverName $driver
+            $proof = & .\Start.ps1 -Sha256 $hash -QueueA $fixture -QueueB 'AbsentLabAlias'
+            $proof
+            if ('A opened' -cnotin $proof -or 'B not-listed' -cnotin $proof -or
+                '10/10 loopback; no paper evidence' -cnotin $proof -or
+                'Probe, queue, port and working directory removed' -cnotin $proof) { throw 'Incomplete evidence' }
+            & .\Undo.ps1
+            if ((Get-FileHash Probe.exe -Algorithm SHA256).Hash -cne $hash) { throw 'Hash changed' }
+          } finally {
+            if (Get-Printer | Where-Object Name -CEQ $fixture) { Remove-Printer -Name $fixture }
+          }
+      - name: Keep only the checked kit
+        uses: actions/upload-artifact@v4
+        with:
+          name: virtual-queue-${{ github.sha }}
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            ops/virtual/Probe.exe
+            ops/virtual/SHA256.txt
+            ops/virtual/Start.ps1
+            ops/virtual/Undo.ps1
