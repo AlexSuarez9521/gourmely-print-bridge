@@ -55,3 +55,9 @@ test('the real WiX template is linked before compiling either Rust application',
   assert.ok(build < packages[1] && packages[1] < tests);
   assert.doesNotMatch(yaml, /WixTools/);
 });
+
+test('the Windows compiler gets names relative to the same working directory as the probe', () => {
+  const yaml = readFileSync(new URL('../.github/workflows/service-msi.yml', import.meta.url), 'utf8');
+  assert.match(yaml, /Push-Location \$probeBin[\s\S]+Set-Content -LiteralPath 'Probe.cs'[\s\S]+\/out:print-bridge\.exe Probe\.cs\s+\$stub = \(Get-Item -LiteralPath 'print-bridge\.exe'\).FullName\s+Pop-Location/);
+  assert.doesNotMatch(yaml, /\$probe\/Probe\.cs/);
+});
