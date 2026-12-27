@@ -49,6 +49,7 @@
     <CustomAction Id="BlockBusy" Error="Cierra GourmelyPrint Bridge antes de instalar el servicio." />
     <CustomAction Id="UndoTransfer" FileKey="BridgeExe" ExeCommand="service-restore" Execute="rollback" Impersonate="no" Return="check" />
     <CustomAction Id="Transfer" FileKey="BridgeExe" ExeCommand="service-transfer" Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="Provision" FileKey="BridgeExe" ExeCommand="service-provision" Execute="deferred" Impersonate="no" Return="check" />
     <CustomAction Id="UndoRestore" FileKey="BridgeExe" ExeCommand="service-transfer" Execute="rollback" Impersonate="no" Return="check" />
     <CustomAction Id="Restore" FileKey="BridgeExe" ExeCommand="service-restore" Execute="deferred" Impersonate="no" Return="check" />
 
@@ -59,7 +60,8 @@
       <Custom Action="UndoRestore" After="StopServices">Installed AND $Bridge=2</Custom>
       <Custom Action="Restore" After="UndoRestore">Installed AND $Bridge=2</Custom>
       <Custom Action="UndoTransfer" After="InstallServices">NOT Installed AND $Bridge=3</Custom>
-      <Custom Action="Transfer" After="UndoTransfer">NOT Installed AND $Bridge=3</Custom>
+      <Custom Action="Transfer" After="UndoTransfer">NOT Installed AND $Bridge=3 AND WIX_UPGRADE_DETECTED</Custom>
+      <Custom Action="Provision" After="Transfer">NOT Installed AND $Bridge=3 AND NOT WIX_UPGRADE_DETECTED</Custom>
     </InstallExecuteSequence>
   </Product>
 </Wix>

@@ -23,7 +23,10 @@ Check ($product.CloseApplication.CloseMessage -eq 'no' -and !$product.CloseAppli
 $sequence = $product.InstallExecuteSequence.Custom
 function Action($name) { $sequence | Where-Object Action -eq $name }
 Check ((Action 'WixCloseApplications').Before -ceq 'BlockBusy' -and (Action 'BlockBusy').Before -ceq 'InstallValidate')
+Check ((Action 'Provision').InnerText -match 'AND NOT WIX_UPGRADE_DETECTED$')
+Check ((Action 'Transfer').InnerText -match 'AND WIX_UPGRADE_DETECTED$')
 foreach ($spec in @(
+    'Provision Transfer deferred service-provision',
     'UndoTransfer InstallServices rollback service-restore', 'Transfer UndoTransfer deferred service-transfer',
     'UndoRestore StopServices rollback service-transfer', 'Restore UndoRestore deferred service-restore'
 )) {

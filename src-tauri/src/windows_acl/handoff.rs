@@ -47,15 +47,14 @@ mod tests {
 
     #[test]
     fn clean_install_is_distinct_from_missing_data_during_a_migration() {
-        assert_eq!(plan(false, false, false).unwrap(), Setup::Provision);
+        assert!(plan(false, false, false).is_err()); // upgrade
+        assert!(plan(false, true, true).is_err()); // missing migration data
+        assert_eq!(plan(false, false, true).unwrap(), Setup::Provision);
         assert_eq!(plan(true, false, false).unwrap(), Setup::Inspect);
         assert_eq!(plan(true, true, false).unwrap(), Setup::Inspect);
-        assert_eq!(plan(false, false, true).unwrap(), Setup::Keep);
-        assert_eq!(plan(true, false, true).unwrap(), Setup::Keep);
-        assert_eq!(plan(true, true, true).unwrap(), Setup::Inspect);
-        for restore in [true, false] {
-            assert!(plan(false, true, restore).is_err());
-        }
+        assert!(require_fresh_marker(None, "station").is_err());
+        assert!(require_fresh_marker(Some("other"), "station").is_err());
+        assert!(require_fresh_marker(Some("station"), "station").is_ok());
     }
 
     #[test]
@@ -83,7 +82,7 @@ mod tests {
         };
         assert!(install(true).is_err());
         assert!(!live.exists() && !stage.exists());
-        assert_eq!(plan(live.exists(), false, false).unwrap(), Setup::Provision);
+        assert_eq!(plan(live.exists(), false, true).unwrap(), Setup::Provision);
         install(false).unwrap();
         fs::write(live.join("config.json"), "paired").unwrap();
         assert!(install(false).is_err());
@@ -248,7 +247,7 @@ fn pin(path: &std::path::Path, directory: bool) -> io::Result<std::fs::File> {
 }
 
 #[cfg(windows)]
-pub(crate) fn transfer(restore: bool) -> io::Result<()> {
+pub(crate) fn transfer(restore: bool, allow_new: bool) -> io::Result<()> {
     use super::{ambiguous_acl, exists_or_error, managed_user_sid};
     use windows_sys::Win32::System::Registry::RegFlushKey;
     use winreg::{
@@ -270,17 +269,33 @@ pub(crate) fn transfer(restore: bool) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
-    let setup = plan(exists_or_error(&dir)?, saved.is_some(), restore)?;
-    if setup == Setup::Keep {
-        return Ok(());
-    }
+    const FRESH: &str = "ProvisionedDirectory";
+    let flush = || {
+        // SAFETY: the local key remains open through this synchronous flush.
+        let code = unsafe { RegFlushKey(key.raw_handle().cast()) };
+        if code != 0 {
+            return Err(super::win_error(code));
+        }
+        Ok(())
+    };
     let service = service_sid()?;
-    if setup == Setup::Provision {
-        return provision(&dir, &service);
+    if plan(
+        exists_or_error(&dir)?,
+        saved.is_some(),
+        allow_new && !restore,
+    )? == Setup::Provision
+    {
+        return provision(&dir, &service, |file| {
+            key.set_value(FRESH, &directory_id(file)?)?;
+            flush()
+        });
     }
     let root = pin(&dir, true)?;
     let owner = managed_user_sid(&dir)?.ok_or_else(ambiguous_acl)?;
-    if !restore && saved.is_none() && owner == service {
+    if saved.is_none() && owner == service {
+        // Only the exact directory created at first install can lack a cashier.
+        let marker = key.get_value::<String, _>(FRESH)?;
+        require_fresh_marker(Some(&marker), &directory_id(&root)?)?;
         // Reinstall a previously provisioned service without inventing a cashier.
         crate::config::read_for_service(&dir.join("config.json"))?;
         return Ok(());
@@ -309,17 +324,15 @@ pub(crate) fn transfer(restore: bool) -> io::Result<()> {
         }
         files.push((path, file));
     }
+    match key.delete_value(FRESH) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
     checkpoint(
         saved.is_some(),
         || key.set_value(ORIGINAL, &previous),
-        || {
-            // SAFETY: the local key remains open through this synchronous flush.
-            let code = unsafe { RegFlushKey(key.raw_handle().cast()) };
-            if code != 0 {
-                return Err(super::win_error(code));
-            }
-            Ok(())
-        },
+        flush,
     )?;
     // Root first: stop new files from being created by the previous user.
     // Registry checkpoint survives a power loss across any partial transfer.
@@ -341,25 +354,52 @@ pub(crate) fn transfer(restore: bool) -> io::Result<()> {
 #[derive(Debug, Eq, PartialEq)]
 enum Setup {
     Provision,
-    Keep,
     Inspect,
 }
 
-fn plan(exists: bool, checkpointed: bool, restore: bool) -> io::Result<Setup> {
-    match (exists, checkpointed, restore) {
-        (false, true, _) => Err(io::Error::other(
+fn plan(exists: bool, checkpointed: bool, allow_new: bool) -> io::Result<Setup> {
+    match (exists, checkpointed, allow_new) {
+        (true, _, _) => Ok(Setup::Inspect),
+        (false, false, true) => Ok(Setup::Provision),
+        _ => Err(io::Error::other(
             "missing station directory during migration",
         )),
-        (_, false, true) => Ok(Setup::Keep),
-        (false, false, false) => Ok(Setup::Provision),
-        _ => Ok(Setup::Inspect),
     }
+}
+
+fn require_fresh_marker(marker: Option<&str>, id: &str) -> io::Result<()> {
+    if marker == Some(id) {
+        Ok(())
+    } else {
+        Err(io::Error::other("missing migration checkpoint"))
+    }
+}
+
+#[cfg(windows)]
+fn directory_id(file: &std::fs::File) -> io::Result<String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the live directory handle is pinned throughout the call.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(format!(
+        "{}:{}:{}",
+        info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow
+    ))
 }
 
 // Never create credentials under the default ProgramData DACL, even briefly.
 // CreateDirectoryW fails if an unrelated user raced us to the fixed name.
 #[cfg(windows)]
-fn provision(dir: &std::path::Path, service: &str) -> io::Result<()> {
+fn provision(
+    dir: &std::path::Path,
+    service: &str,
+    remember: impl FnOnce(&std::fs::File) -> io::Result<()>,
+) -> io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
     let staging = dir.with_file_name(format!("GourmelyPrint.setup-{}", uuid::Uuid::new_v4()));
     provision_at(
@@ -369,7 +409,7 @@ fn provision(dir: &std::path::Path, service: &str) -> io::Result<()> {
         |path| {
             crate::config::provision_service_settings(path)?;
             crate::config::read_for_service(&path.join("config.json"))?;
-            Ok(())
+            remember(&pin(path, true)?)
         },
         |from, to| {
             let source = super::wide(from.as_os_str());

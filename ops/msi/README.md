@@ -10,7 +10,10 @@ writes `service.msi`. Use only the Windows release binary. The product family
 comes from `tauri inspect wix-upgrade-code`. The service runs with
 `--service`; the Start menu shortcut passes no arguments and opens the viewer.
 Setup refuses a running desktop. After SCM registration, setup runs
-`service-transfer` before startup. Removal stops the service, runs
+`service-transfer` before startup on upgrade. Only a fresh install gets
+`service-provision`, which can create a missing directory. Its volume and
+file ID are checkpointed before publication; a migration without the
+original cashier checkpoint cannot silently uninstall. Removal stops the service, runs
 `service-restore` and then removes the registration. Each transition queues
 its inverse for MSI rollback. No station data belongs to the MSI file table.
 

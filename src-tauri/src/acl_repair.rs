@@ -30,13 +30,14 @@ pub enum StartupAction {
     Normal,
     Repair(String),
     Transfer,
+    Provision,
     Restore,
 }
 
 /// Only exact maintenance subcommands divert startup. Tauri's existing command
 /// line is otherwise passed through unchanged.
 pub fn parse_startup_action(args: &[OsString]) -> Result<StartupAction, String> {
-    if let Some(cmd @ ("service-transfer" | "service-restore")) =
+    if let Some(cmd @ ("service-transfer" | "service-restore" | "service-provision")) =
         args.first().and_then(|s| s.to_str())
     {
         if args.len() != 1 {
@@ -44,6 +45,8 @@ pub fn parse_startup_action(args: &[OsString]) -> Result<StartupAction, String> 
         }
         return Ok(if cmd == "service-transfer" {
             StartupAction::Transfer
+        } else if cmd == "service-provision" {
+            StartupAction::Provision
         } else {
             StartupAction::Restore
         });
@@ -69,11 +72,14 @@ pub fn parse_startup_action(args: &[OsString]) -> Result<StartupAction, String> 
 pub fn execute_startup_action(action: StartupAction) -> Result<bool, String> {
     match action {
         StartupAction::Normal => Ok(false),
-        StartupAction::Transfer | StartupAction::Restore => {
+        StartupAction::Transfer | StartupAction::Restore | StartupAction::Provision => {
             #[cfg(windows)]
             {
-                crate::windows_acl::handoff::transfer(action == StartupAction::Restore)
-                    .map_err(|e| format!("service handover failed: {e}"))?;
+                crate::windows_acl::handoff::transfer(
+                    action == StartupAction::Restore,
+                    action == StartupAction::Provision,
+                )
+                .map_err(|e| format!("service handover failed: {e}"))?;
                 Ok(true)
             }
             #[cfg(not(windows))]
@@ -178,7 +184,7 @@ mod transfer_tests {
 
     #[test]
     fn migration_only_accepts_fixed_commands_no_path_or_principal() {
-        for cmd in ["service-transfer", "service-restore"] {
+        for cmd in ["service-transfer", "service-restore", "service-provision"] {
             assert_ne!(
                 parse_startup_action(&[cmd.into()]).unwrap(),
                 StartupAction::Normal
