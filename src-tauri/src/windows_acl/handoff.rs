@@ -4,6 +4,47 @@ use std::io;
 mod tests {
     use super::*;
 
+    #[test]
+    fn cached_value_does_not_prove_a_successful_flush() {
+        let mut writes = 0;
+        let mut flushes = 0;
+        for (cached, healthy) in [(false, false), (true, false), (true, true)] {
+            let outcome = checkpoint(
+                cached,
+                || {
+                    writes += 1;
+                    Ok(())
+                },
+                || {
+                    flushes += 1;
+                    if healthy {
+                        Ok(())
+                    } else {
+                        Err(io::Error::other("flush failed"))
+                    }
+                },
+            );
+            assert_eq!(outcome.is_ok(), healthy);
+        }
+        assert_eq!((writes, flushes), (1, 3));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pins_exclude_previous_and_new_writers_until_the_acl_is_verified() {
+        use std::fs::OpenOptions;
+        let path = std::env::temp_dir().join(format!("handoff-{}", uuid::Uuid::new_v4()));
+        let write = || OpenOptions::new().write(true).open(&path);
+        std::fs::write(&path, b"fixture").unwrap();
+        let existing = write().unwrap();
+        assert!(pin(&path, false).is_err());
+        drop(existing);
+        let pinned = pin(&path, false).unwrap();
+        assert!(write().is_err());
+        drop(pinned);
+        std::fs::remove_file(path).unwrap();
+    }
+
     const OLD: &str = "S-1-5-21-1-2-3-1001";
     const SERVICE: &str = "S-1-5-80-12-34-56-78-90";
 
@@ -33,6 +74,19 @@ mod tests {
         }
         assert!(cashier("S-1-5-18", SERVICE, None, false).is_err());
     }
+}
+
+// A previous attempt may have cached the value but failed to flush it.
+// Even on retry, require a durable checkpoint before the first ACL write.
+fn checkpoint(
+    cached: bool,
+    save: impl FnOnce() -> io::Result<()>,
+    flush: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    if !cached {
+        save()?;
+    }
+    flush()
 }
 
 // The elevated installer takes its target from the existing protected DACL,
@@ -124,7 +178,9 @@ fn pin(path: &std::path::Path, directory: bool) -> io::Result<std::fs::File> {
     use windows_sys::Win32::{Storage::FileSystem::*, System::SystemServices::MAXIMUM_ALLOWED};
     let file = std::fs::OpenOptions::new()
         .access_mode(MAXIMUM_ALLOWED)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        // A DACL does not revoke an existing writable handle. Reject it,
+        // and exclude writers until every new ACL has been read back.
+        .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)?;
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
@@ -191,14 +247,18 @@ pub(crate) fn transfer(restore: bool) -> io::Result<()> {
         }
         files.push((path, file));
     }
-    if saved.is_none() {
-        key.set_value(ORIGINAL, &previous)?;
-        // SAFETY: the local key remains open through this synchronous flush.
-        let code = unsafe { RegFlushKey(key.raw_handle().cast()) };
-        if code != 0 {
-            return Err(super::win_error(code));
-        }
-    }
+    checkpoint(
+        saved.is_some(),
+        || key.set_value(ORIGINAL, &previous),
+        || {
+            // SAFETY: the local key remains open through this synchronous flush.
+            let code = unsafe { RegFlushKey(key.raw_handle().cast()) };
+            if code != 0 {
+                return Err(super::win_error(code));
+            }
+            Ok(())
+        },
+    )?;
     // Root first: stop new files from being created by the previous user.
     // Registry checkpoint survives a power loss across any partial transfer.
     super::apply_private_dacl(&dir, target, true, Some(&root))?;
