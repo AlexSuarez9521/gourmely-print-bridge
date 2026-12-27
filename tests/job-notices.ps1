@@ -62,4 +62,42 @@ foreach ($case in 'cancel-paused','cancel-transfer','drop-transfer','pause-resum
     $row.Discard(1,$false)
     if ($row.Signal -or !$row.Discarded) { throw 'Native loss' }
 }
+# Fail closed on a stale observation; the status value may contain other bits.
+$script:reads = 0
+$script:sleeps = 0
+$read = [Func[int]]{ $script:reads++; if ($script:reads -eq 1) { return 0 }; return 129 }
+$pause = [Action]{ $script:sleeps++ }
+if (![NoticeLab]::WaitForPause($true,$read,$pause) -or $script:reads -ne 2 -or $script:sleeps -ne 1) { throw 'Delayed pause missed' }
+if (![NoticeLab]::WaitForPause($false,[Func[int]]{ return 128 },$pause)) { throw 'Resume missed' }
+$script:sleeps = 0
+if ([NoticeLab]::WaitForPause($false,[Func[int]]{ return 1 },$pause) -or $script:sleeps -ne 60) { throw 'Stale pause accepted or unbounded' }
+
+$fn = $ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Remove-OwnedDocument'},$true)
+if (!$fn) { throw 'Missing deletion observer' }
+. ([scriptblock]::Create($fn.Extent.Text))
+& {
+    $fixture = @{Name=$queue;Row=@{Id=17}}
+    $script:status = [pscustomobject]@{ID=17;DocumentName=$queue;JobStatus='Deleting'}
+    function Get-PrintJob($PrinterName) {
+        if ($PrinterName -cne $queue) { throw 'Wrong queue' }
+        if ($script:remaining-- -gt 0) { return $script:status }
+    }
+    function Remove-PrintJob($PrinterName,$ID) {
+        if ($PrinterName -cne $queue -or $ID -ne 17) { throw 'Wrong destination' }
+        $script:requests++
+    }
+    function Start-Sleep($Milliseconds) { if ($Milliseconds -ne 200) { throw 'Invalid interval' } }
+    $script:requests = 0
+    $script:remaining = 3
+    Remove-OwnedDocument $fixture
+    if ($script:requests -ne 1 -or $script:remaining -ge 0) { throw 'Did not verify removal' }
+    $script:remaining = 100
+    try { Remove-OwnedDocument $fixture; throw 'Stuck job accepted' }
+    catch { if ($_.Exception.Message -notlike 'Queue still busy*') { throw } }
+    if ($script:requests -ne 2) { throw 'Deletion repeated' }
+    $script:status.ID = 19
+    try { Remove-OwnedDocument $fixture; throw 'Wrong ID accepted' }
+    catch { if ($_.Exception.Message -notlike 'Unowned document*') { throw } }
+    if ($script:requests -ne 2) { throw 'Unowned job touched' }
+}
 'notice controls verified'

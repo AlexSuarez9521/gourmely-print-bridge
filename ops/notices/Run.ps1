@@ -25,6 +25,25 @@ function Assert-Loopback($lab) {
         ![NoticeLab]::Safe($name, $q.Name, $q.PortName, $q.DriverName)) { throw 'Not an isolated RAW queue' }
 }
 
+function Remove-OwnedDocument($lab) {
+    $name = $lab.Name
+    for ($attempt=0; $attempt -le 50; $attempt++) {
+        $jobs = @(Get-PrintJob -PrinterName $name)
+        if (!$jobs.Count) {
+            Write-Host "drain id=$($lab.Row.Id) remaining=0 checks=$($attempt + 1)"
+            return
+        }
+        if ($jobs.Count -ne 1 -or !$lab.Row.Id -or $jobs[0].ID -ne $lab.Row.Id -or
+            $jobs[0].DocumentName -cne $name) { throw 'Unowned document; refusing cleanup' }
+        if ($attempt -eq 0) {
+            Write-Host "drain id=$($lab.Row.Id) initial=$($jobs[0].JobStatus)"
+            Remove-PrintJob -PrinterName $name -ID $lab.Row.Id
+        }
+        if ($attempt -lt 50) { Start-Sleep -Milliseconds 200 }
+    }
+    throw "Queue still busy id=$($lab.Row.Id) status=$($jobs[0].JobStatus)"
+}
+
 $restart = [Func[bool]]{
     Assert-Hosted
     $before = (Get-CimInstance Win32_Service -Filter "Name='Spooler'").ProcessId
@@ -73,13 +92,8 @@ foreach ($lab in $labs) {
     try {
         if ($lab.Created) {
             Assert-Loopback $lab
-            foreach ($job in @(Get-PrintJob -PrinterName $name)) {
-                if (!$lab.Row.Id -or $job.ID -ne $lab.Row.Id -or $job.DocumentName -cne $name) {
-                    throw 'Unowned document; refusing cleanup'
-                }
-                Remove-PrintJob -PrinterName $name -ID $job.ID
-            }
-            if (@(Get-PrintJob -PrinterName $name).Count) { throw 'Queue still busy' }
+            Remove-OwnedDocument $lab
+            Assert-Loopback $lab
             Remove-Printer -Name $name
             if (Get-Printer | Where-Object Name -CEQ $name) { throw 'Queue still present' }
         }

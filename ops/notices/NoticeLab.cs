@@ -15,7 +15,7 @@ public sealed class NoticeLab
     const string Spool = "winspool.drv";
     [DllImport(Spool, CharSet=CharSet.Unicode)] static extern bool OpenPrinter(string name, out IntPtr printer, ref Defaults defaults);
     [DllImport(Spool)] static extern bool ClosePrinter(IntPtr printer);
-    [DllImport(Spool, CharSet=CharSet.Unicode)] static extern bool GetPrinter(IntPtr h, int level, IntPtr data, int size, out int needed);
+    [DllImport(Spool, CharSet=CharSet.Unicode, SetLastError=true)] static extern bool GetPrinter(IntPtr h, int level, IntPtr data, int size, out int needed);
     [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
     struct Document { public string Title, Output, Type; }
     [DllImport(Spool, CharSet=CharSet.Unicode)] static extern int StartDocPrinter(IntPtr h, int level, ref Document doc);
@@ -43,16 +43,20 @@ public sealed class NoticeLab
             name == expected && port == expected && driver == "Generic / Text Only";
     }
     // PRINTER_INFO_2W x64: name, port and driver must match on THIS handle.
-    static void CheckVirtual(IntPtr h, string queue)
+    static int CheckVirtual(IntPtr h, string queue)
     {
         const int size = 262144;
         IntPtr p = Marshal.AllocHGlobal(size);
         try {
             int n;
-            if (!GetPrinter(h, 2, p, size, out n) || !Safe(queue,
+            if (!GetPrinter(h, 2, p, size, out n))
+                throw new IOException($"GetPrinter level=2 error={Marshal.GetLastWin32Error()} bytes={n}");
+            if (n < 136 || !Safe(queue,
                 Marshal.PtrToStringUni(Marshal.ReadIntPtr(p, 8)),
                 Marshal.PtrToStringUni(Marshal.ReadIntPtr(p, 24)),
                 Marshal.PtrToStringUni(Marshal.ReadIntPtr(p, 32)))) throw new InvalidDataException();
+            // x64 PRINTER_INFO_2W: 13 pointers and 5 DWORDs precede Status.
+            return Marshal.ReadInt32(p, 13 * IntPtr.Size + 5 * sizeof(int));
         } finally { Marshal.FreeHGlobal(p); }
     }
 
@@ -105,7 +109,7 @@ public sealed class NoticeLab
 
     [StructLayout(LayoutKind.Sequential)]
     struct Defaults { public IntPtr Type, Mode; public uint Access; }
-    [DllImport(Spool, CharSet=CharSet.Unicode)]
+    [DllImport(Spool, CharSet=CharSet.Unicode, SetLastError=true)]
     static extern bool SetPrinter(IntPtr h, int level, IntPtr data, int command);
     [DllImport(Spool, CharSet=CharSet.Unicode)]
     static extern bool SetJob(IntPtr h, int id, int level, IntPtr data, int command);
@@ -164,15 +168,41 @@ public sealed class NoticeLab
         $"printed_bit={Printed} adverse={Adverse} earlier_delete={PriorDeletion} " +
         $"hypothesis={Hypothesis} uninterrupted_signal={Signal} raw=[{Raw}]";
 
-    void QueuePause(IntPtr h, bool pause)
+    public static bool WaitForPause(bool paused, Func<int> read, Action delay)
     {
-        if (!SetPrinter(h, 0, IntPtr.Zero, pause ? 1 : 2)) throw new IOException("queue command");
-        IntPtr p = Marshal.AllocHGlobal(4);
+        for (int i = 0; i <= 60; i++) {
+            if (((read() & 1) != 0) == paused) return true;
+            if (i < 60) delay();
+        }
+        return false;
+    }
+
+    void QueuePause(IntPtr h, string name, bool pause)
+    {
+        CheckVirtual(h, name);
+        if (!SetPrinter(h, 0, IntPtr.Zero, pause ? 1 : 2))
+            throw new IOException($"queue command pause={pause} error={Marshal.GetLastWin32Error()}");
+        // Keep the original, four-byte level 6 read as a diagnostic, not the gate.
+        IntPtr p = Marshal.AllocHGlobal(64);
         try {
-            if (!GetPrinter(h, 6, p, 4, out int n) || n != 4 || ((Marshal.ReadInt32(p) & 1) != 0) != pause)
-                throw new IOException("queue state");
-            Paused |= pause;
+            foreach (int capacity in new[] { 4, 64 }) {
+                bool ok = GetPrinter(h, 6, p, capacity, out int n);
+                int error = ok ? 0 : Marshal.GetLastWin32Error();
+                int status = ok && n >= 4 && n <= capacity ? Marshal.ReadInt32(p) : -1;
+                Console.WriteLine($"queue pause={pause} level=6 size={capacity} ok={ok} bytes={n} error={error} status={status}");
+            }
         } finally { Marshal.FreeHGlobal(p); }
+
+        int reads = 0, first = -1, last = -1;
+        var clock = Stopwatch.StartNew();
+        bool matched = WaitForPause(pause, () => {
+            last = CheckVirtual(h, name);
+            if (++reads == 1) first = last;
+            return last;
+        }, () => Thread.Sleep(50));
+        Console.WriteLine($"queue pause={pause} level=2 first={first} last={last} reads={reads} elapsed_ms={clock.ElapsedMilliseconds}");
+        if (!matched) throw new IOException("queue state did not converge");
+        Paused |= pause;
     }
 
     void VerifyJob(IntPtr h, string name, bool inFlight)
@@ -250,7 +280,7 @@ public sealed class NoticeLab
         try {
             CheckVirtual(h, name);
             bool hold = scenario == "cancel-paused" || scenario == "pause-resume" || scenario == "restart";
-            if (hold) QueuePause(h, true);
+            if (hold) QueuePause(h, name, true);
             using var watch = new Changes(h, this);
             var bytes = new byte[scenario.EndsWith("-transfer", StringComparison.Ordinal) ? 16*1024*1024 : 4096];
             Expected = bytes.Length;
@@ -276,7 +306,7 @@ public sealed class NoticeLab
                 if (scenario == "cancel-paused") ActionDone = CancelAccepted = SetJob(h, Id, 0, IntPtr.Zero, 5);
                 else if (scenario == "restart") { ActionDone = Restarted = restart(); }
                 else {
-                    if (hold) QueuePause(h, false);
+                    if (hold) QueuePause(h, name, false);
                     Receive(h, name, sink, scenario, bytes);
                 }
                 if (scenario == "discard") Discard(1, true);
