@@ -299,6 +299,8 @@ impl RelayStatus {
 /// Handle the rest of the app talks to.
 #[derive(Clone)]
 pub struct RelayHandle {
+    #[cfg(test)]
+    test_output: Option<std::sync::mpsc::Sender<(String, Vec<u8>)>>,
     ledger_ready: Arc<AtomicBool>,
     settings: SettingsStore,
     status: Arc<RwLock<RelayStatus>>,
@@ -543,6 +545,8 @@ fn inside<T>(runtime: &tokio::runtime::Handle, start: impl FnOnce() -> T) -> T {
 fn spawn_with(settings: SettingsStore, ledger_path: PathBuf, printers: PrinterBeat) -> RelayHandle {
     let (pairing, _) = watch::channel(0);
     let handle = RelayHandle {
+        #[cfg(test)]
+        test_output: None,
         ledger_ready: Arc::default(),
         settings,
         status: Arc::new(RwLock::new(RelayStatus::default())),
@@ -1260,6 +1264,8 @@ async fn deliver(
     let copies = job.copies.clamp(1, 10);
     let name = target.clone();
     let pairing = handle.pairing.clone();
+    #[cfg(test)]
+    let test_output = handle.test_output.clone();
     tokio::task::spawn_blocking(move || {
         for _ in 0..copies {
             // spawn_blocking can wait in Tokio's pool after the async caller
@@ -1269,6 +1275,13 @@ async fn deliver(
                 return Err(
                     "La estación cambió antes de enviar el trabajo a la impresora.".to_string(),
                 );
+            }
+            #[cfg(test)]
+            if let Some(sink) = &test_output {
+                // No fallback to the OS, even in release-mode unit tests.
+                sink.send((name.clone(), bytes.clone()))
+                    .map_err(|_| "synthetic receiver closed".to_string())?;
+                continue;
             }
             printer::print_raw(&name, &bytes).map_err(|e| e.to_string())?;
         }
@@ -1683,6 +1696,108 @@ mod tests {
         assert_eq!(beat.snapshot(), vec!["Caja".to_string()]);
     }
 
+    // The socket and the ledger outlive different things. Use two complete
+    // runtimes and the same job so a socket-only reconnect cannot pass.
+    #[test]
+    fn local_certificate_expiry_keeps_relay_and_restart_replay_safe() {
+        let dir = temp_dir(&format!("expired-{}", uuid::Uuid::new_v4()));
+        let ledger = dir.join("print-jobs.jsonl");
+        let (sink, output) = std::sync::mpsc::channel();
+        for attempt in 0..2 {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                tokio::time::timeout(
+                    Duration::from_secs(10),
+                    expired_station(ledger.clone(), sink.clone()),
+                )
+                .await
+                .expect("relay stopped after local TLS expired");
+            });
+            drop(runtime);
+            let papers: Vec<_> = output.try_iter().collect();
+            if attempt == 0 {
+                assert_eq!(papers, [("Synthetic".to_owned(), b"ticket".to_vec())]);
+            } else {
+                assert!(papers.is_empty(), "replayed job printed twice");
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    async fn expired_station(ledger: PathBuf, sink: std::sync::mpsc::Sender<(String, Vec<u8>)>) {
+        let server = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let settings = SettingsStore::in_memory(Settings {
+            server_url: Some(format!("http://{}", server.local_addr().unwrap())),
+            station_id: Some("expiry-fixture".into()),
+            station_token: Some("fictional-test-token".into()),
+            ..Default::default()
+        });
+        let handle = RelayHandle {
+            settings: settings.clone(),
+            ledger_ready: Arc::default(),
+            status: Arc::new(RwLock::new(RelayStatus::default())),
+            wake: Arc::new(Notify::new()),
+            pairing: watch::channel(0).0,
+            test_output: Some(sink),
+        };
+        let printers = beat_with(Duration::from_secs(1), || Ok(vec!["Synthetic".into()]));
+        tokio::spawn(supervise(handle.clone(), ledger, printers));
+        assert!(wait_for(Duration::from_secs(3), || handle.ledger_ready()).await);
+        let expired = crate::tls_material::tests::expired_certificate_error();
+        crate::serve_with_tls(settings, handle.clone(), true, Err(expired)).await;
+        let (stream, _) = server.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        socket.send(Message::text(r#"0{"sid":"expiry","upgrades":[],"pingInterval":30000,"pingTimeout":20000,"maxPayload":1000000}"#)).await.unwrap();
+        let mut sent = false;
+        loop {
+            let message = socket.next().await.expect("relay closed").unwrap();
+            let Message::Text(text) = message else {
+                continue;
+            };
+            if text.starts_with("40/print,") {
+                socket
+                    .send(Message::text(r#"40/print,{"sid":"ready"}"#))
+                    .await
+                    .unwrap();
+                continue;
+            }
+            let Incoming::Event {
+                namespace,
+                name,
+                args,
+            } = engineio::parse(&text)
+            else {
+                continue;
+            };
+            assert_eq!(namespace, NAMESPACE);
+            if name == EV_STATION_HELLO && !sent {
+                sent = true;
+                socket
+                    .send(Message::text(engineio::event_packet(
+                        NAMESPACE,
+                        EV_PRINT_JOB,
+                        &json!({
+                            "jobId":"expiry-same-job","escposBase64":BASE64.encode(b"ticket"),
+                            "osPrinterName":"Synthetic","copies":1
+                        }),
+                    )))
+                    .await
+                    .unwrap();
+            } else if name == EV_PRINT_RESULT {
+                assert!(sent && handle.ledger_ready() && handle.status().connected);
+                assert_eq!(args.len(), 1);
+                assert_eq!(args[0]["jobId"], "expiry-same-job");
+                assert_eq!(args[0]["ok"], true);
+                break;
+            }
+        }
+    }
+
     /// Captures the `station-hello` of every connection, and hangs up on the
     /// first one so the relay has to come back.
     struct HelloSpy {
@@ -1824,6 +1939,7 @@ mod tests {
             ..Default::default()
         });
         let handle = RelayHandle {
+            test_output: None,
             ledger_ready: Arc::default(),
             settings: settings.clone(),
             status: Arc::new(RwLock::new(RelayStatus::default())),
@@ -1903,6 +2019,7 @@ mod tests {
                 ..Default::default()
             });
             let handle = RelayHandle {
+                test_output: None,
                 ledger_ready: Arc::default(),
                 settings: settings.clone(),
                 status: Arc::new(RwLock::new(RelayStatus::default())),
@@ -2034,6 +2151,7 @@ mod tests {
         });
 
         let handle = RelayHandle {
+            test_output: None,
             ledger_ready: Arc::default(),
             settings: SettingsStore::in_memory(Settings::default()),
             status: Arc::new(RwLock::new(RelayStatus::default())),

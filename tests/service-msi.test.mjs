@@ -68,6 +68,11 @@ test('the Windows compiler gets names relative to the same working directory as 
   assert.doesNotMatch(yaml, /\$probe\/Probe\.cs/);
 });
 
+test('combined Windows run requires the expiry and replay proof, not a zero-test match', () => {
+  const yaml = readContract('.github/workflows/service-msi.yml');
+  assert.match(yaml, /relay::tests::local_certificate_expiry_keeps_relay_and_restart_replay_safe -- --exact[\s\S]+1 passed/);
+});
+
 test('SCM and worker recover separately, keeping the updater isolated from the fresh fixture', () => {
   const lab = readContract('ops/msi/lab.ps1');
   assert.match(lab, /Get-TrialOwner/);

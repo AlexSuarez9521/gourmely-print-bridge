@@ -20,6 +20,14 @@ heartbeat timestamp may change. The lab parks both paired directories
 before testing a fresh install. Signed downloads and fallback require the
 [separate update rehearsal](../update-lab.md).
 
+Before the Windows recovery steps, a Rust test validates the bundled pair
+with its clock past expiry. It passes the resulting error to the local TLS
+startup path and sends one synthetic job through the relay. A second
+runtime reopens the same ledger and receives the same job. Both deliveries
+must be acknowledged, but the in-memory print destination must receive
+exactly one ticket. This test uses no printer or external station. It does
+not change the system clock, reboot Windows, or test live relay connectivity.
+
 The workflow checks the real service template before either Rust build. It
 uses Tauri's bundle-only command with a throwaway stub in a separate target.
 Only one candle.exe may exist under %LOCALAPPDATA%/tauri, with its linker

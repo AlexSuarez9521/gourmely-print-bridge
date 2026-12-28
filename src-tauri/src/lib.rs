@@ -349,7 +349,17 @@ pub fn run() {
 
 // Isolate certificate and listener failures from the outbound relay.
 async fn serve_wss(settings: config::SettingsStore, relay: relay::RelayHandle, service: bool) {
-    let tls = match tls_material::resolve(CERT_PEM, KEY_PEM) {
+    let material = tls_material::resolve(CERT_PEM, KEY_PEM);
+    serve_with_tls(settings, relay, service, material).await;
+}
+
+async fn serve_with_tls(
+    settings: config::SettingsStore,
+    relay: relay::RelayHandle,
+    service: bool,
+    material: Result<tls_material::TlsMaterial, String>,
+) {
+    let tls = match material {
         Ok(tls) => tls,
         Err(error) => {
             tracing::error!(%error, "local TLS unavailable; install a valid certificate and restart the bridge");

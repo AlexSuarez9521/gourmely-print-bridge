@@ -78,6 +78,11 @@ jobs:
           Pop-Location
           ./ops/msi/build.ps1 -Wix $wix -Exe "$env:CARGO_TARGET_DIR/release/print-bridge.exe" -OutputDirectory $env:RUNNER_TEMP
           ./ops/msi/build-next.ps1 -Wix $wix -Exe "$env:CARGO_TARGET_DIR/release/print-bridge.exe"
+          $replay = cargo test --release --locked --manifest-path src-tauri/Cargo.toml --lib relay::tests::local_certificate_expiry_keeps_relay_and_restart_replay_safe -- --exact
+          $replay
+          if ($LASTEXITCODE -ne 0 -or !($replay -match 'test result: ok. 1 passed; 0 failed;')) {
+            throw 'Expired local TLS and relay restart proof missing'
+          }
           cargo test --release --locked --manifest-path src-tauri/Cargo.toml --lib windows_acl::handoff::tests
           Start-Service Spooler
           $driver = 'Generic / Text Only'

@@ -170,7 +170,7 @@ fn resolve_at(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::config;
 
@@ -342,21 +342,27 @@ mod tests {
         assert_eq!(material.key, EMBEDDED_KEY);
     }
 
-    #[test]
-    fn rejects_expired_pair_even_when_key_matches() {
+    pub(crate) fn expired_certificate_error() -> String {
         let after_expiry = rustls::pki_types::UnixTime::since_unix_epoch(
             std::time::Duration::from_secs(embedded_validity().1 + 86_400),
         );
         assert!(
             validate_pair_at(EMBEDDED_CERT, EMBEDDED_KEY, config::BRIDGE_HOST, valid_at()).is_ok()
         );
-        assert!(validate_pair_at(
+        let error = validate_pair_at(
             EMBEDDED_CERT,
             EMBEDDED_KEY,
             config::BRIDGE_HOST,
-            after_expiry
+            after_expiry,
         )
-        .is_err());
+        .expect_err("accepting a certificate past notAfter");
+        assert!(error.to_lowercase().contains("expired"), "{error}");
+        error
+    }
+
+    #[test]
+    fn rejects_expired_pair_even_when_key_matches() {
+        expired_certificate_error();
     }
 
     #[test]
