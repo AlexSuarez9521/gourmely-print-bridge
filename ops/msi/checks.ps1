@@ -1,7 +1,86 @@
-# A generic 1603 is not proof of the busy-process interlock.
+# Logs are private. Never send a line, property value or exception containing one to CI.
+function Read-LabLog([string]$Path, [int]$Attempts = 40) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    for ($i = 1; $i -le $Attempts; $i++) {
+        try {
+            $stream = [IO.File]::Open($Path, 'Open', 'Read', 'None')
+            try {
+                if ($stream.Length -gt 0) {
+                    $bytes = [byte[]]::new($stream.Length)
+                    $stream.ReadExactly($bytes, 0, $bytes.Length)
+                    break
+                }
+            } finally { $stream.Dispose() }
+        } catch [IO.IOException] { }
+        Start-Sleep -Milliseconds 50
+    }
+    if ($i -gt $Attempts) { throw "MSI log unavailable, locked or empty after $Attempts attempts" }
+    $encoding = [Text.UTF8Encoding]::new($false, $true)
+    if ($bytes.Length -ge 4) {
+        if (($bytes[0] -eq 255 -and $bytes[1] -eq 254) -or ($bytes[1] -eq 0 -and $bytes[3] -eq 0)) {
+            $encoding = [Text.Encoding]::Unicode
+        } elseif (($bytes[0] -eq 254 -and $bytes[1] -eq 255) -or ($bytes[0] -eq 0 -and $bytes[2] -eq 0)) {
+            $encoding = [Text.Encoding]::BigEndianUnicode
+        }
+    }
+    try { $text = $encoding.GetString($bytes) }
+    catch [Text.DecoderFallbackException] {
+        $encoding = [Text.Encoding]::GetEncoding(1252)
+        $text = $encoding.GetString($bytes)
+    }
+    Write-Host "MSI log exclusive read: attempt=$i ms=$($timer.ElapsedMilliseconds) bytes=$($bytes.Length) encoding=$($encoding.WebName)"
+    return $text.TrimStart([char]0xfeff)
+}
+
+# The localized labels vary. Require the complete timestamped action record,
+# exact case-sensitive action identifier, and the numeric MSI return value.
+function Get-LabResults([string]$Log) {
+    $pattern = '(?m)^(?<prefix>[\p{L}\p{M} .''-]{1,64})[\t ]+\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?[\t ]*:[\t ]*(?<action>[A-Za-z_][A-Za-z0-9_.]{0,71})\.[\t ]+(?<label>[\p{L}\p{M} ''-]{1,80})[: ]*[\t ]+(?<code>[0-9])\.?[\t ]*\r?$'
+    [regex]::Matches($Log, $pattern)
+}
+
+function Get-LabDiagnostics([string]$Log) {
+    $known = 'BlockBusy WixCloseApplications FindRelatedProducts AppSearch LaunchConditions CostInitialize FileCost CostFinalize ValidateProductID InstallValidate InstallInitialize RemoveExistingProducts InstallFiles InstallServices StartServices StopServices DeleteServices RemoveFiles UndoTransfer Transfer Provision UndoRestore Restore RegisterProduct PublishProduct InstallFinalize ExecuteAction INSTALL'
+    $failed = @(Get-LabResults $Log | Where-Object { $_.Groups['code'].Value -eq '3' } | Select-Object -Last 8 | ForEach-Object {
+        $name = $_.Groups['action'].Value
+        if ($name -cin $known.Split(' ')) { $name } else { 'other' }
+    })
+    $numbers = @([regex]::Matches($Log, '(?im)(?:^|:\s*)(?:(?:Note|Nota):\s*1:|Error|Info|Mensaje)\s+(\d{3,5})\b') |
+        ForEach-Object { $_.Groups[1].Value } | Select-Object -Last 12)
+    $props = foreach ($key in @('WIX_UPGRADE_DETECTED','LegacyBusy','EXISTINGSERVICE')) {
+        $state = 'absent'
+        $rows = [regex]::Matches($Log, "(?m)^[^\r\n:]{1,40}:\s*$key[ \t]*=[ \t]*([^\r\n]*)")
+        if ($rows.Count) {
+            $value = $rows[-1].Groups[1].Value.Trim()
+            $state = if (!$value) { 'empty' } elseif ($key -ceq 'LegacyBusy' -and $value -cmatch '^[0-9]{1,3}$') { $value } else { 'set' }
+        } elseif ($Log -cmatch "\b$key\b") { $state = 'mentioned' }
+        "$key=$state"
+    }
+    $seen = $Log -cmatch '\bBlockBusy\b'
+    $message = $Log.Contains('Cierra GourmelyPrint Bridge antes de instalar el servicio.')
+    $english = $Log.Contains('BlockBusy. Return value 3.')
+    return "failed=[$($failed -join ',')] messages=[$($numbers -join ',')] $props BlockBusySeen=$seen busyMessage=$message englishMatch=$english"
+}
+
+# A generic 1603, or a failure in a different action, is never enough.
 function Assert-Transaction($Code, $ExpectBusy, $Log) {
     if ($ExpectBusy) {
-        if ($Code -ne 1603 -or $Log -notmatch 'BlockBusy\. Return value 3\.') {
+        $proven = $false
+        $completed = $null
+        foreach ($record in Get-LabResults $Log) {
+            $fields = $record.Groups
+            $format = $fields['prefix'].Value.Trim() + '|' + $fields['label'].Value.Trim()
+            if ($fields['action'].Value -ceq 'WixCloseApplications' -and $fields['code'].Value -eq '1') {
+                $completed = $format
+            }
+            if ($fields['code'].Value -ne '3') { continue }
+            # A localized completion must have the same labels as the
+            # preceding successful detector, not just a trailing number.
+            $proven = $fields['action'].Value -ceq 'BlockBusy' -and
+                ($format -ceq 'Action ended|Return value' -or ($completed -and $completed -ceq $format))
+            break
+        }
+        if ($Code -ne 1603 -or !$proven) {
             throw "Expected BlockBusy refusal, got MSI status $Code"
         }
     } elseif ($Code -ne 0) {

@@ -16,7 +16,7 @@ test('isolated hosted MSI build from the pinned Tauri release, never a publicati
   assert.match(yaml, /75b4cb1270b13888224152e144671a5d64987a14/);
   assert.match(yaml, /npm run tauri -- build --bundles msi/);
   assert.match(yaml, /--lib windows_acl::handoff::tests/);
-  assert.equal(yaml.match(/persist-credentials: false/g)?.length, 2);
+  assert.equal(yaml.match(/persist-credentials: false/g)?.length, 4);
   assert.doesNotMatch(yaml, /secrets|self-hosted|workflow_dispatch/i);
 });
 
@@ -49,7 +49,8 @@ test('block outbound legacy update checks only after hosted guard, before instal
 
 
 test('the real WiX template is linked before compiling either Rust application', () => {
-  const yaml = readContract('.github/workflows/service-msi.yml');
+  const yaml = readContract('.github/workflows/service-msi.yml').split('\n  msi:')[1]
+    .replace('. ./candidate/ops/msi/preflight.ps1', () => readContract('ops/msi/preflight.ps1'));
   const probe = yaml.indexOf('npm run tauri -- bundle --bundles msi');
   const lookup = yaml.indexOf("Resolve-LabWix (Join-Path $env:LOCALAPPDATA 'tauri')");
   const packages = [...yaml.matchAll(/\.\/ops\/msi\/build\.ps1/g)].map(m => m.index);
@@ -62,19 +63,21 @@ test('the real WiX template is linked before compiling either Rust application',
 });
 
 test('the Windows compiler gets names relative to the same working directory as the probe', () => {
-  const yaml = readContract('.github/workflows/service-msi.yml');
+  const yaml = readContract('ops/msi/preflight.ps1');
   assert.match(yaml, /Push-Location \$probeBin[\s\S]+Set-Content -LiteralPath 'Probe.cs'[\s\S]+\/out:print-bridge\.exe Probe\.cs\s+\$stub = \(Get-Item -LiteralPath 'print-bridge\.exe'\).FullName\s+Pop-Location/);
   assert.doesNotMatch(yaml, /\$probe\/Probe\.cs/);
 });
 
 test('only the tested MSI and its checksum leave a green disposable lab', () => {
   const workflow = readContract('.github/workflows/service-msi.yml');
-  const guard = workflow.indexOf('Assert-LabRunner');
+  const guard = workflow.lastIndexOf('. ./candidate/ops/msi/preflight.ps1');
+  const preflight = readContract('ops/msi/preflight.ps1');
+  assert.ok(preflight.indexOf('Assert-LabRunner') > 0 && preflight.indexOf('Assert-LabRunner') < preflight.indexOf('npm ci'));
   assert.ok(guard > 0 && guard < workflow.indexOf('Start-Service Spooler'));
   assert.match(workflow, /hosted_windows_queue -- --ignored --exact[\s\S]+1 passed/);
   const upload = workflow.indexOf('uses: actions/upload-artifact@');
   assert.ok(upload > workflow.indexOf('run: ./ops/msi/lab.ps1'));
-  assert.match(workflow, /if: success\(\)\s+uses: actions\/upload-artifact/);
+  assert.match(workflow, /if: success\(\) && needs\.busy\.result == 'success'\s+uses: actions\/upload-artifact/);
   assert.equal(workflow.match(/uses: actions\/upload-artifact/g)?.length, 1);
   assert.deepEqual(workflow.slice(upload).split('path: |')[1].trim().split(/\s+/), [
     '${{', 'runner.temp', '}}/service.msi', '${{', 'runner.temp', '}}/SHA256SUMS',
@@ -92,4 +95,17 @@ test('only the tested MSI and its checksum leave a green disposable lab', () => 
   assert.ok(lastHash < script.indexOf("Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'SHA256SUMS')"));
   assert.match(workflow, /if-no-files-found: error/);
   assert.doesNotMatch(script, /StartDoc|WritePrinter|Out-Printer/);
+});
+
+test('fast busy pair first; an inconclusive refusal cannot publish even after a healthy recovery', () => {
+  const workflow = readContract('.github/workflows/service-msi.yml');
+  const lab = readContract('ops/msi/lab.ps1');
+  assert.ok(workflow.indexOf('\n  busy:') > 0 && workflow.indexOf('\n  busy:') < workflow.indexOf('\n  msi:'));
+  assert.match(workflow, /needs: busy[\s\S]+!cancelled\(\)/);
+  assert.match(workflow, /success\(\) && needs\.busy\.result == 'success'/);
+  assert.match(workflow, /-BusyOnly/);
+  assert.match(lab, /Transaction service -Busy[\s\S]*?finally \{[\s\S]*?Healthy '0\.1\.9' \$true/);
+  assert.ok(lab.indexOf('Transaction service -Busy') < lab.indexOf('\nTransaction service\n'));
+  assert.ok(lab.lastIndexOf('if (!$busyProved)') > lab.lastIndexOf('Healthy '));
+  assert.ok(lab.lastIndexOf('if (!$busyProved)') < lab.indexOf('SHA256SUMS'));
 });

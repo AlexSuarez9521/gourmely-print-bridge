@@ -7,8 +7,35 @@ permissions:
   contents: read
 
 jobs:
-  msi:
+  busy:
     if: github.repository == 'AlexSuarez9521/gourmely-print-bridge'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          path: candidate
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          path: legacy
+          ref: 75b4cb1270b13888224152e144671a5d64987a14
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Interlock only, with two inert package fixtures
+        shell: pwsh
+        env:
+          LAB_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          . ./candidate/ops/msi/preflight.ps1
+          ./candidate/ops/msi/lab.ps1 -BusyOnly
+
+  msi:
+    needs: busy
+    if: "!cancelled() && github.repository == 'AlexSuarez9521/gourmely-print-bridge'"
     runs-on: windows-latest
     timeout-minutes: 65
     steps:
@@ -34,34 +61,7 @@ jobs:
         env:
           LAB_ENVIRONMENT: ${{ runner.environment }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          . ./candidate/ops/lab-handover.ps1
-          Assert-LabRunner ([Environment]::GetEnvironmentVariables()) $IsWindows
-          . ./candidate/ops/msi/checks.ps1
-          # Install nothing. Let Tauri fetch its pinned WiX toolset and
-          # check the service template against an isolated, inert PE.
-          $probe = Join-Path $env:RUNNER_TEMP 'wix-probe'
-          $env:CARGO_TARGET_DIR = $probe
-          $probeBin = Join-Path $probe 'release'
-          New-Item -ItemType Directory -Path $probeBin -Force | Out-Null
-          $compiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-          Push-Location $probeBin
-          'class Probe { static int Main() { return 1; } }' | Set-Content -LiteralPath 'Probe.cs' -Encoding ascii
-          & $compiler /nologo /out:print-bridge.exe Probe.cs
-          $stub = (Get-Item -LiteralPath 'print-bridge.exe').FullName
-          Pop-Location
-          $config = Join-Path $env:RUNNER_TEMP 'legacy.json'
-          '{"bundle":{"createUpdaterArtifacts":false}}' | Set-Content $config -Encoding utf8NoBOM
-          Push-Location legacy
-          npm ci
-          npm run tauri -- bundle --bundles msi --config "$config"
-          Pop-Location
-          $wix = Resolve-LabWix (Join-Path $env:LOCALAPPDATA 'tauri')
-          Write-Host "Tauri WiX compiler: $(Get-LabFileVersion (Join-Path $wix 'candle.exe'))"
-          Push-Location candidate
-          ./ops/msi/build.ps1 -Wix $wix -Exe $stub -OutputDirectory $probe
-          Pop-Location
+          . ./candidate/ops/msi/preflight.ps1
           $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'msi-target'
           Push-Location legacy
           npm run tauri -- build --bundles msi --config "$config"
@@ -88,7 +88,7 @@ jobs:
           if ($LASTEXITCODE -or !($native -match 'test result: ok. 1 passed; 0 failed;')) {
             throw 'The Windows queue test must actually pass'
           }
-      - name: Clean install, busy refusal, upgrade and timed return
+      - name: Real busy refusal, upgrade, timed return and clean installation
         shell: pwsh
         working-directory: candidate
         env:
@@ -96,7 +96,7 @@ jobs:
         run: ./ops/msi/lab.ps1
 
       - name: Preserve the exact service package after rollback
-        if: success()
+        if: success() && needs.busy.result == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: service-msi

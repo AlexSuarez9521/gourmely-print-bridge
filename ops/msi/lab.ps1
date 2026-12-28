@@ -1,11 +1,13 @@
 # Disposable hosted runner only. No external station, printer or spool requests.
+param([switch]$BusyOnly)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . "$PSScriptRoot/../lab-handover.ps1"
 Assert-LabRunner ([Environment]::GetEnvironmentVariables()) $IsWindows
 . "$PSScriptRoot/checks.ps1"
 
-$serviceMsi = Join-Path $env:RUNNER_TEMP 'service.msi'
+$packages = if ($BusyOnly) { Join-Path $env:RUNNER_TEMP 'wix-probe' } else { $env:RUNNER_TEMP }
+$serviceMsi = Join-Path $packages 'service.msi'
 $tried = (Get-FileHash $serviceMsi -Algorithm SHA256).Hash
 Write-Host "MSI SHA256 before first install: $tried"
 $exe = Join-Path $env:ProgramFiles 'GourmelyPrint Bridge\print-bridge.exe'
@@ -40,20 +42,28 @@ function Assert-Absent {
 
 function Transaction($package, [switch]$Remove, [switch]$Busy) {
     $verb = if ($Remove) { '/x' } else { '/i' }
-    $file = Join-Path $env:RUNNER_TEMP "$package.msi"
+    $file = Join-Path $packages "$package.msi"
     $log = Join-Path $env:RUNNER_TEMP "$([guid]::NewGuid()).log"
-    $p = Start-Process msiexec.exe -ArgumentList "$verb `"$file`" /qn /norestart /l*v `"$log`"" -PassThru
+    $p = Start-Process msiexec.exe -ArgumentList "$verb `"$file`" /qn /norestart /l*v! `"$log`"" -PassThru
     if (!$p.WaitForExit(120000)) { throw "MSI timeout: $package $verb" }
-    $details = Get-Content $log -Raw
-    try {
-        Assert-Transaction $p.ExitCode $Busy.IsPresent $details
-    } catch {
-        # Keep raw logs private; identify the failed action and numerical errors.
-        [regex]::Matches($details, '(?m)Action ended [^\r\n]+Return value 3\.|Error \d{4}\.') |
-            ForEach-Object { Write-Host $_.Value }
-        throw
+    if ($p.ExitCode -ne 0 -or $Busy) {
+        Write-Host "$verb $package MSI status $($p.ExitCode); expecting busy=$Busy"
+        $details = Read-LabLog $log
+        Write-Host (Get-LabDiagnostics $details)
+        try {
+            Assert-Transaction $p.ExitCode $Busy.IsPresent $details
+        } catch {
+            # Collect other evidence only on the expected exit code, after
+            # verifying the original desktop is untouched. Still fail the run.
+            if ($Busy -and $p.ExitCode -eq 1603) {
+                Write-Warning 'Unproved BlockBusy refusal. This run cannot produce an artifact.'
+                return $false
+            }
+            throw
+        }
     }
-    Write-Host "$verb $package MSI status $($p.ExitCode), busy refusal=$Busy"
+    if ($Busy) { return $true }
+    Write-Host "$verb $package MSI status $($p.ExitCode)"
 }
 
 function Healthy($version, [bool]$paired, $prior = 0) {
@@ -99,16 +109,29 @@ if ((Test-Path $data) -or (Test-Path $checkpoint) -or (Test-Path (Split-Path $ex
 New-NetFirewallRule -DisplayName 'Disposable bridge egress guard' -Profile Any `
     -Program $exe -Direction Outbound -Action Block `
     -Protocol TCP -RemotePort 80,443 | Out-Null
-Transaction service
-$fresh = Healthy '0.2.0' $false
-if ((Previous) -or !(Test-Path $config)) { throw 'Invalid clean installation' }
-$fresh.Kill()
-if (!$fresh.WaitForExit(10000)) { throw 'Injected crash did not stop process' }
-Healthy '0.2.0' $false $fresh.Id | Out-Null
-Transaction service -Remove
-Assert-Absent
-# Preserve the unpaired fixture under its private DACL, on the same volume.
-Rename-Item -LiteralPath $data -NewName "GourmelyPrint-fresh-$([guid]::NewGuid())"
+if ($BusyOnly) {
+    # Separate runner, both actual package templates, inert images only.
+    Transaction legacy
+    Assert-Version '0.1.9'
+    $before = (Get-FileHash $exe).Hash
+    $fixture = Start-Process $exe -ArgumentList 'wait-for-interlock' -PassThru
+    try {
+        if ($fixture.WaitForExit(500)) { throw 'The inert process was not running' }
+        $proved = Transaction service -Busy
+        Assert-Version '0.1.9'
+        if ($fixture.HasExited -or (Service) -or (Previous) -or (Get-FileHash $exe).Hash -cne $before) {
+            throw 'Interlock changed the fixture'
+        }
+        if (!$proved) { throw 'Inert pair: no BlockBusy proof' }
+    } finally {
+        if (!$fixture.HasExited) { $fixture.Kill() }
+        if (!$fixture.WaitForExit(10000)) { throw 'Inert process did not exit' }
+    }
+    Transaction legacy -Remove
+    Assert-Absent
+    Write-Host 'Interlock proved with inert executables only. No service or desktop health claim.'
+    return
+}
 
 Transaction legacy
 Assert-Version '0.1.9'
@@ -132,8 +155,13 @@ $configHash = (Get-FileHash $config).Hash
 $acl = AclSnapshot
 $legacy = Start-Process $exe -PassThru
 Healthy '0.1.9' $true | Out-Null
-Transaction service -Busy
-Healthy '0.1.9' $true | Out-Null
+try {
+    $busyProved = Transaction service -Busy
+} finally {
+    Healthy '0.1.9' $true | Out-Null
+    if ((Get-FileHash $exe).Hash -cne $oldHash) { throw 'Legacy executable changed' }
+}
+Write-Host "Real paired desktop intact after refusal; BlockBusy proved=$busyProved"
 $legacy.Kill()
 if (!$legacy.WaitForExit(10000)) { throw 'Legacy did not exit' }
 Transaction service
@@ -166,6 +194,21 @@ Healthy '0.1.9' $true | Out-Null
 Write-Host "MSI removal through healthy 0.1.9: $($timer.ElapsedMilliseconds) ms. Reboot and physical printing NOT tested."
 $legacy.Kill()
 if (!$legacy.WaitForExit(10000)) { throw 'Restored process did not exit' }
+Transaction legacy -Remove
+Assert-Absent
+# Retain the private paired fixture under its original DACL on this volume.
+Rename-Item -LiteralPath $data -NewName "GourmelyPrint-paired-$([guid]::NewGuid())"
+
+Transaction service
+$fresh = Healthy '0.2.0' $false
+if ((Previous) -or !(Test-Path $config)) { throw 'Invalid clean installation' }
+$fresh.Kill()
+if (!$fresh.WaitForExit(10000)) { throw 'Injected crash did not stop process' }
+Healthy '0.2.0' $false $fresh.Id | Out-Null
+Transaction service -Remove
+Assert-Absent
+
+if (!$busyProved) { throw 'Real pair: missing BlockBusy proof despite healthy return' }
 $after = (Get-FileHash $serviceMsi -Algorithm SHA256).Hash
 Write-Host "MSI SHA256 after return: $after; expected=$tried"
 if ($after -cne $tried) { throw 'Tested package changed' }

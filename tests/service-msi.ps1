@@ -93,3 +93,48 @@ try {
 } finally {
     if (Test-Path $fixture) { Remove-Item -LiteralPath $fixture -Recurse -Force }
 }
+
+# First failed action, not a message mentioning BlockBusy or a parent failure.
+$es = "Fin de la acción 19:33:00: WixCloseApplications. Valor devuelto 1.`r`nFin de la acción 19:33:01: BlockBusy. Valor devuelto 3.`r`nFin de la acción 19:33:01: INSTALL. Valor devuelto 3.`r`n"
+Assert-Transaction 1603 $true $es
+foreach ($wrong in @('BlockBusyX', 'WixCloseApplications', 'InstallValidate')) {
+    Reject { Assert-Transaction 1603 $true ($es.Replace('BlockBusy', $wrong) + $es) }
+}
+Reject { Assert-Transaction 1603 $true ($es.Replace('3.', '1.')) }
+Reject { Assert-Transaction 1603 $true 'PROPERTY CHANGE: BlockBusy. Return value 3.' }
+Reject { Assert-Transaction 1603 $true "Property(S): Token = Action ended 11:22:33: BlockBusy. Return value 3." }
+Reject { Assert-Transaction 1603 $true '' }
+Reject { Assert-Transaction 3010 $true $es }
+$logFile = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+try {
+    foreach ($encoding in @([Text.Encoding]::UTF8, [Text.Encoding]::Unicode, [Text.Encoding]::BigEndianUnicode,
+        [Text.UnicodeEncoding]::new($false, $false), [Text.Encoding]::GetEncoding(1252))) {
+        [IO.File]::WriteAllText($logFile, $es, $encoding)
+        $decoded = Read-LabLog $logFile
+        Check ($decoded -ceq $es)
+        Assert-Transaction 1603 $true $decoded
+    }
+    $lock = [IO.File]::Open($logFile, 'Open', 'ReadWrite', 'None')
+    try { Reject { Read-LabLog $logFile 2 } } finally { $lock.Dispose() }
+    [IO.File]::WriteAllText($logFile, '')
+    Reject { Read-LabLog $logFile 2 }
+} finally { [IO.File]::Delete($logFile) }
+$sample = @"
+MSI (s) (CC:20) [19:33:01:030]: Note: 1: 2205 2: private_key
+Property(S): WIX_UPGRADE_DETECTED = private_key
+Property(S): LegacyBusy = 1
+Property(S): EXISTINGSERVICE = private_key
+Error 1722. private_key
+$es
+"@
+$summary = Get-LabDiagnostics $sample
+Check ($summary -match 'BlockBusy' -and $summary -match 'INSTALL' -and $summary -match '1722' -and $summary -match '2205')
+Check ($summary -match 'LegacyBusy=1' -and $summary -match 'WIX_UPGRADE_DETECTED=set' -and $summary -match 'EXISTINGSERVICE=set')
+Check ($summary -notmatch 'private_key')
+Check ((Get-LabDiagnostics 'Error 1603.') -match 'LegacyBusy=absent')
+
+Reject { Assert-Transaction 1603 $true 'Action start 20:02:21: BlockBusy. Error 3.' }
+Reject { Assert-Transaction 1603 $true 'Action ended 20:02:21: BlockBusy. Error 3.' }
+Reject { Assert-Transaction 1603 $true 'Action start 20:02:21: BlockBusy. Return value 3.' }
+Reject { Assert-Transaction 1603 $true ($es.Replace('WixCloseApplications', 'SomeAction')) }
+Reject { Assert-Transaction 1603 $true ($es.Replace('Valor devuelto 3.', 'Error 3.')) }

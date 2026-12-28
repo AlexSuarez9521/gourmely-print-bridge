@@ -3,9 +3,16 @@
 The workflow checks the real service template before either Rust build. It
 uses Tauri's bundle-only command with a throwaway stub in a separate target.
 Only one candle.exe may exist under %LOCALAPPDATA%/tauri, with its linker
-and extension. Both tools must have FileVersion 3.14.8722.0 (the banner differs). The stub MSI stays in that
-scratch directory and is never installed. A separate build produces the two
-real packages, then runs the handover tests. Only after a successful return does CI upload the tested service.msi
+and extension. Both tools must have FileVersion 3.14.8722.0 (the banner differs). The short hosted job installs the inert 0.1.9 fixture, keeps its process
+open and attempts the inert service MSI. It proves the installer guard only.
+The full job builds both real packages even if that probe failed. It checks
+the real paired desktop before and after the refusal, including PID, ACL,
+settings, executable, service absence and local health. Exit 1603 alone
+never passes: the first failed action must be BlockBusy with result 3.
+A safe but unexplained refusal allows the remaining tests to report, not
+a pass. Logs stay on the disposable runner. The summary reports encoding,
+exclusive read attempts, known action names, error numbers and property
+presence, not free text. Only after both jobs pass does CI upload service.msi
 and SHA256SUMS, without keys, tickets, logs or station files. It does not
 sign or publish a release. The portable contract tests
 are `node --test tests/service-msi.test.mjs`.
