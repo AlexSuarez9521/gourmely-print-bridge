@@ -37,6 +37,64 @@ function Stop-ProbeService {
     }
 }
 
+# /health belongs to the engine. The supervisor starts its first poll
+# asynchronously and commits last_alive BEFORE attempting network access.
+# In this egress-blocked fixture a paired record must otherwise be empty.
+function Read-PairedHeartbeat([DateTimeOffset]$Started) {
+    try {
+        $root = [IO.File]::GetAttributes($updates)
+        if ($root -band [IO.FileAttributes]::ReparsePoint) { throw 'Unsafe directory' }
+        $path = Join-Path $updates 'update.json'
+        try { $attributes = [IO.File]::GetAttributes($path) }
+        catch [IO.FileNotFoundException] { return 'missing' }
+        if ($attributes -band ([IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Directory)) {
+            throw 'Unsafe record'
+        }
+        # Share deletes so that reading cannot block the atomic replacement.
+        $stream = [IO.File]::Open($path, 'Open', 'Read', [IO.FileShare]'ReadWrite,Delete')
+        try {
+            if ($stream.Length -gt 32768) { throw 'Oversized record' }
+            $written = [IO.File]::GetLastWriteTimeUtc($stream.SafeFileHandle)
+            $json = [Text.Json.JsonDocument]::Parse($stream, [Text.Json.JsonDocumentOptions]::new())
+            try {
+                $record = $json.RootElement
+                $fields = @($record.EnumerateObject())
+                if ($fields.Count -ne 5) { throw 'Unexpected fields' }
+                foreach ($name in 'feed','active','previous','blocked_through') {
+                    if ($record.GetProperty($name).ValueKind -ne [Text.Json.JsonValueKind]::Null) {
+                        throw 'Unexpected update state'
+                    }
+                }
+                $alive = $record.GetProperty('last_alive').GetInt64()
+            } finally { $json.Dispose() }
+        } finally { $stream.Dispose() }
+        if ($alive -le 0 -or $alive -gt [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) { throw 'Invalid clock' }
+        # The record only has whole seconds. Also check the write time on
+        # that very handle to exclude a prior run within the same second.
+        if ($alive -lt $Started.ToUnixTimeSeconds() -or $written -lt $Started.UtcDateTime) { return 'stale' }
+        return 'fresh'
+    } catch { throw 'Invalid paired heartbeat' }
+}
+
+function Wait-PairedHeartbeat($SupervisorId, $Worker) {
+    $manager = Get-Process -Id $SupervisorId -ErrorAction Stop
+    $started = [DateTimeOffset]$manager.StartTime
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    for ($i = 0; $i -lt 120; $i++) {
+        if ($manager.HasExited -or $Worker.HasExited) { throw 'Paired service changed during heartbeat proof' }
+        $status = Read-PairedHeartbeat $started
+        if ($status -eq 'fresh') {
+            if ((Get-TrialOwner) -ne $Worker.Id -or (Service).ProcessId -ne $SupervisorId -or
+                $manager.HasExited -or $Worker.HasExited) { throw 'Paired service changed during heartbeat proof' }
+            Write-Host "Fresh paired supervisor heartbeat; wait=$($timer.ElapsedMilliseconds) ms."
+            return
+        }
+        if ($timer.ElapsedMilliseconds -ge 12000) { break }
+        Start-Sleep -Milliseconds 100
+    }
+    throw "No fresh paired heartbeat: $status"
+}
+
 function Get-UpgradeSnapshot {
     $files = foreach ($name in 'local-print-intents.jsonl','print-jobs.jsonl') {
         $path = Join-Path $data $name

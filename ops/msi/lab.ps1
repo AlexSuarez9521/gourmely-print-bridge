@@ -108,6 +108,7 @@ function Healthy($version, [bool]$paired, $prior = 0, $Registration = $version) 
                 'Spooler' -notin (Get-Service GourmelyPrint).ServicesDependedOn.Name) {
                 throw 'Unexpected SCM configuration or ACL warning'
             }
+            if ($paired) { Wait-PairedHeartbeat $svc.ProcessId $worker }
         } elseif ((Service) -or $worker.Id -ne $legacy.Id -or (Previous) -or (AclSnapshot) -cne $acl) {
             throw 'Legacy process or restored identity mismatch'
         }

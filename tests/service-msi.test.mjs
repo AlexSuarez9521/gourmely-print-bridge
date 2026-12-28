@@ -135,6 +135,15 @@ test('the next MSI and fault injector stay in the hosted lab, never in the trial
   assert.match(readContract('ops/msi/build-next.ps1'), /WixFailWhenDeferred/);
 });
 
+test('each paired service health check requires a live updater before any stopped snapshot', () => {
+  const lab = readContract('ops/msi/lab.ps1');
+  const health = lab.slice(lab.indexOf('function Healthy('), lab.indexOf('return $worker'));
+  assert.match(health, /if \(\$version -eq '0\.2\.0'\) \{[\s\S]+?Unexpected SCM configuration or ACL warning'[\s\S]+?if \(\$paired\) \{ Wait-PairedHeartbeat \$svc\.ProcessId \$worker \}\s*\} elseif/);
+  const probe = readContract('ops/msi/upgrade.ps1');
+  assert.match(probe, /Stop-ProbeService\s+\$id = Get-ServiceProduct\s+\$before = Get-UpgradeSnapshot\s+if \(\$Paired -and !\$before\.updateFiles\)/);
+  assert.equal(probe.match(/Assert-UpgradeSnapshot \$before \(Get-UpgradeSnapshot\)/g)?.length, 2);
+});
+
 test('upgrade proof rejects unrelated MSI failures, early aborts and changed ownership', () => {
   const probe = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', 'tests/service-upgrade.ps1'], {
     cwd: new URL('../', import.meta.url), encoding: 'utf8', timeout: 10000,

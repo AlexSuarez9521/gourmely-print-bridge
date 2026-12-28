@@ -14,9 +14,15 @@ The lab kills the child first and expects the parent to replace it. It then
 kills the parent and checks that the job removed the replacement before
 checking SCM recovery. The supervisor allows one baseline replacement in
 60 seconds. Repeated failure stops the service instead of retrying forever.
-With network egress blocked, upgrade snapshots
-compare update directory identity, permissions and stable state; only the
-heartbeat timestamp may change. The lab parks both paired directories
+The engine's health response does not prove the supervisor can update.
+For each paired service start, the lab checks for a fresh local heartbeat
+before stopping anything. It waits up to 12 seconds for the asynchronous
+poll while checking both processes. A missing or stale record is reported
+separately from an invalid or unreadable record. This is a local write
+before any network request, not evidence of a successful download.
+With network egress blocked, stopped upgrade snapshots still compare
+directory identity, permissions and stable state; only the heartbeat
+timestamp may change. The lab parks both paired directories
 before testing a fresh install. Signed downloads and fallback require the
 [separate update rehearsal](../update-lab.md).
 
