@@ -3,7 +3,11 @@
 The installed MSI must already include `RestartPreviousService`. An incoming
 package cannot retrofit that action into an earlier cached MSI.
 
-1. Keep the service running. `BlockBusy` protects fresh and desktop installs.
+1. Keep the service running. Before checking live processes, refuse a service
+   upgrade if Windows reports [disabled rollback](https://learn.microsoft.com/en-us/windows/win32/msi/rollbackdisabled)
+   or the invocation sets [DISABLEROLLBACK](https://learn.microsoft.com/en-us/windows/win32/msi/-disablerollback).
+   Without rollback, Windows cannot run the outgoing recovery action.
+   `BlockBusy` protects fresh and desktop installs.
    After checking service ownership, the new MSI runs its embedded read-only
    guard before `InstallValidate`. It requires the running SCM supervisor and
    one engine, both in session zero under the service SID. A viewer, another
@@ -23,7 +27,10 @@ package cannot retrofit that action into an earlier cached MSI.
    start or running service does not trigger another start. No action accepts
    a caller-supplied command, executable path or service name.
 
-The hosted probe first holds an inert extra bridge open and requires refusal
+The hosted probe first requests disabled rollback on one transaction only.
+On the x64 host it requires the rollback diagnostic at LaunchConditions,
+both original PIDs and a healthy response.
+It then holds an inert extra bridge open and requires refusal
 with both original PIDs unchanged. It then requires a late injected failure after successful removal,
 the original product code, an autonomous start and trusted local health.
 It checks fresh and paired stations, including a fresh paired heartbeat,

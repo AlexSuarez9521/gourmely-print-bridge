@@ -43,10 +43,15 @@ function Assert-Absent {
     }
 }
 
-function Transaction($package, [switch]$Remove, [switch]$Busy, [switch]$InjectFailure, [switch]$Viewer) {
+function Transaction($package, [switch]$Remove, [switch]$Busy, [switch]$InjectFailure, [switch]$Viewer, [switch]$NoRollback) {
+    if ($NoRollback -and ($package -ne 'next' -or $Busy -or $Remove -or $InjectFailure -or $Viewer)) {
+        throw 'Wrong rollback refusal target'
+    }
     if ($Viewer -and ($package -ne 'next' -or $Busy -or $Remove -or $InjectFailure)) { throw 'Wrong viewer target' }
     if ($InjectFailure -and ($package -ne 'next' -or $Busy -or $Remove)) { throw 'Wrong fault target' }
     $fault = if ($InjectFailure) { ' WIXFAILWHENDEFERRED=1' } else { '' }
+    # One msiexec invocation only. Never modify machine policy.
+    if ($NoRollback) { $fault = ' DISABLEROLLBACK=1' }
     # In the inert run there is no registry marker. If this property
     # survives, LaunchConditions fails before the expected busy action.
     if ($BusyOnly -and $Busy) { $fault += ' SERVICEPRODUCT={67D869C7-8866-4C3E-9FA5-21A001F364B8}' }
@@ -55,11 +60,12 @@ function Transaction($package, [switch]$Remove, [switch]$Busy, [switch]$InjectFa
     $log = Join-Path $env:RUNNER_TEMP "$([guid]::NewGuid()).log"
     $p = Start-Process msiexec.exe -ArgumentList "$verb `"$file`" /qn /norestart$fault /l*v! `"$log`"" -PassThru
     if (!$p.WaitForExit(120000)) { throw "MSI timeout: $package $verb" }
-    if ($p.ExitCode -ne 0 -or $Busy -or $InjectFailure -or $Viewer) {
+    if ($p.ExitCode -ne 0 -or $Busy -or $InjectFailure -or $Viewer -or $NoRollback) {
         Write-Host "$verb $package MSI status $($p.ExitCode); expecting busy=$Busy"
         $details = Read-LabLog $log
         Write-Host (Get-LabDiagnostics $details)
-        if ($Viewer) { Assert-ViewerFailure $p.ExitCode $details; return }
+        if ($NoRollback) { Assert-EarlyFailure $p.ExitCode $details LaunchConditions; return }
+        if ($Viewer) { Assert-EarlyFailure $p.ExitCode $details CheckServiceIdle; return }
         if ($InjectFailure) { Assert-LateFailure $p.ExitCode $details; return }
         try {
             Assert-Transaction $p.ExitCode $Busy.IsPresent $details

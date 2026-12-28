@@ -63,6 +63,8 @@ $sequence = $product.InstallExecuteSequence.Custom
 function Action($name) { $sequence | Where-Object Action -eq $name }
 Check ((Action 'WixCloseApplications').Before -ceq 'BlockBusy' -and (Action 'BlockBusy').Before -ceq 'InstallValidate')
 Check ((Action 'BlockBusy').InnerText -ceq 'NOT Installed AND NOT SERVICEPRODUCT AND LegacyBusy')
+$guard = @($product.Condition | Where-Object InnerText -ceq 'VersionNT64 AND NOT RollbackDisabled AND NOT DISABLEROLLBACK')
+Check ($guard.Count -eq 1 -and $guard[0].Message -like 'Se requiere Windows de 64 bits con reversi?n habilitada.')
 Check ((Action 'CheckServiceIdle').Before -ceq 'InstallValidate')
 Check ((Action 'CheckServiceIdle').InnerText -ceq 'NOT Installed AND SERVICEPRODUCT AND WIX_UPGRADE_DETECTED')
 Check ($product.Binary.SourceFile -ceq '$(var.Exe)')

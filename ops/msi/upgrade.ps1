@@ -26,15 +26,30 @@ function Get-ServiceProduct {
     return $id
 }
 
-function Assert-ViewerFailure($Code, [string]$Log) {
+function Assert-EarlyFailure($Code, [string]$Log, [string]$Expected = 'CheckServiceIdle') {
+    # A different launch condition (for example, a foreign service) is not proof.
+    if ($Expected -eq 'LaunchConditions' -and $Log -cnotmatch 'Se requiere Windows de 64 bits con reversi.n habilitada\.') {
+        throw 'Missing disabled rollback diagnostic'
+    }
     $results = @(Get-LabResults $Log)
     $failed = @($results | Where-Object { $_.Groups['code'].Value -eq '3' })
     $unsafe = @($results | Where-Object {
         $_.Groups['action'].Value -in 'InstallValidate','InstallInitialize','RemoveExistingProducts','StopServices'
     })
-    if ($Code -ne 1603 -or !$failed.Count -or $failed[0].Groups['action'].Value -cne 'CheckServiceIdle' -or $unsafe.Count) {
-        throw 'Service upgrade did not refuse the viewer before removal'
+    if ($Code -ne 1603 -or !$failed.Count -or $failed[0].Groups['action'].Value -cne $Expected -or $unsafe.Count) {
+        throw "Missing early refusal at $Expected"
     }
+}
+
+function Assert-RollbackRefusal([bool]$Paired) {
+    $supervisor = (Service).ProcessId
+    $engine = Get-TrialOwner
+    Transaction next -NoRollback
+    Healthy '0.2.0' $Paired | Out-Null
+    if ((Service).ProcessId -ne $supervisor -or (Get-TrialOwner) -ne $engine) {
+        throw 'Disabled rollback refusal replaced the supervisor or engine'
+    }
+    Write-Host "Disabled rollback refused before removal; supervisor and engine unchanged; paired=$Paired."
 }
 
 function Assert-ViewerRefusal([bool]$Paired) {
@@ -164,6 +179,8 @@ function Invoke-UpgradeProbe([bool]$Paired) {
     if (($Paired -and $before.principal -cne $sid) -or
         (!$Paired -and (!$before.fresh -or $before.principal))) { throw 'Unexpected starting ownership' }
 
+    Assert-RollbackRefusal $Paired
+    if ((Get-ServiceProduct) -cne $id) { throw 'Disabled rollback refusal changed the package' }
     Assert-ViewerRefusal $Paired
     if ((Get-ServiceProduct) -cne $id) { throw 'Viewer refusal changed the package' }
     Transaction next -InjectFailure

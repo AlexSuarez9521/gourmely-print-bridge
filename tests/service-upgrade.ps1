@@ -11,12 +11,36 @@ Fin de la accion 12:00:02: InstallFinalize. Valor devuelto 3.
 '@
 Assert-LateFailure 1603 $good
 $viewerLog = 'Action ended 19:33:01: CheckServiceIdle. Return value 3.'
-Assert-ViewerFailure 1603 $viewerLog
-Reject { Assert-ViewerFailure 0 $viewerLog }
-Reject { Assert-ViewerFailure 1603 $good }
-Reject { Assert-ViewerFailure 1603 ($good + "`n" + $viewerLog) }
-Reject { Assert-ViewerFailure 1603 ($viewerLog.Replace('CheckServiceIdle','BlockBusy')) }
-Reject { Assert-ViewerFailure 1603 ("Action ended 19:33:00: StopServices. Return value 1.`n" + $viewerLog) }
+$policyFailure = $viewerLog.Replace('CheckServiceIdle','LaunchConditions')
+$policyLog = "Product: Fixture -- Se requiere Windows de 64 bits con reversión habilitada.`n$policyFailure"
+Assert-EarlyFailure 1603 $policyLog LaunchConditions
+Reject { Assert-EarlyFailure 0 $policyLog LaunchConditions }
+Reject { Assert-EarlyFailure 1603 $policyFailure LaunchConditions }
+Reject { Assert-EarlyFailure 1603 $viewerLog LaunchConditions }
+Reject { Assert-EarlyFailure 1603 ($good + "`n" + $policyLog) LaunchConditions }
+Reject { Assert-EarlyFailure 1603 $policyLog CheckServiceIdle }
+& {
+    $fixture = @{ supervisor=42; engine=43; health=0; changed='' }
+    function Service { @{ProcessId=$fixture.supervisor} }
+    function Get-TrialOwner { $fixture.engine }
+    function Transaction($package, [switch]$NoRollback) {
+        if (!$NoRollback -or $package -ne 'next') { throw 'Expected disabled rollback' }
+        if ($fixture.changed) { $fixture[$fixture.changed]++ }
+    }
+    function Healthy { $fixture.health++ }
+    Assert-RollbackRefusal $true
+    if ($fixture.health -ne 1) { throw 'Skipped original service health' }
+    foreach ($field in 'supervisor','engine') {
+        $fixture.changed = $field
+        Reject { Assert-RollbackRefusal $false }
+    }
+}
+Assert-EarlyFailure 1603 $viewerLog
+Reject { Assert-EarlyFailure 0 $viewerLog }
+Reject { Assert-EarlyFailure 1603 $good }
+Reject { Assert-EarlyFailure 1603 ($good + "`n" + $viewerLog) }
+Reject { Assert-EarlyFailure 1603 ($viewerLog.Replace('CheckServiceIdle','BlockBusy')) }
+Reject { Assert-EarlyFailure 1603 ("Action ended 19:33:00: StopServices. Return value 1.`n" + $viewerLog) }
 Reject { Assert-LateFailure 0 $good }
 Reject { Assert-LateFailure 1603 ("CustomAction WixFailWhenDeferred returned actual error code 1603`n" +
     $good.Replace('CustomAction WixFailWhenDeferred','CustomAction Transfer')) }
@@ -102,8 +126,9 @@ Test-PairedHeartbeat
 # even if the resulting service would pass every other health check.
 function Test-Rollback([bool]$Paired, [string]$RestoredState) {
     $sid = 'station'
-    $fixture = @{ starts=0; state='Running'; next=0; checks=0; snapshots=0; pid=42; refused=0 }
+    $fixture = @{ starts=0; state='Running'; next=0; checks=0; snapshots=0; pid=42; refused=0; policy=0 }
     function Stop-ProbeService { throw 'Service stopped before a transaction' }
+    function Assert-RollbackRefusal($Paired) { $fixture.policy++ }
     function Assert-ViewerRefusal($Paired) {
         if ((Service).State -ne 'Running') { throw 'Refusal started with a stopped service' }
         $fixture.refused++
@@ -141,7 +166,7 @@ function Test-Rollback([bool]$Paired, [string]$RestoredState) {
         return
     }
     if ($fixture.starts -or $RestoredState -eq 'Stopped') { throw 'Accepted lab-assisted rollback' }
-    if ($fixture.refused -ne 1 -or $fixture.next -ne 1 -or $fixture.checks -ne 2 -or $fixture.snapshots -ne 3) { throw 'Skipped upgrade proof' }
+    if ($fixture.policy -ne 1 -or $fixture.refused -ne 1 -or $fixture.next -ne 1 -or $fixture.checks -ne 2 -or $fixture.snapshots -ne 3) { throw 'Skipped upgrade proof' }
 }
 foreach ($pairedCase in $false,$true) {
     foreach ($stateCase in 'Stopped','Start Pending','Running') { Test-Rollback $pairedCase $stateCase }
