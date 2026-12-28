@@ -184,6 +184,15 @@ impl Store {
         Ok(())
     }
 
+    // No engine has been stopped or launched. Undo the attempt floor but
+    // never restore a previous pointer to the overwritten inactive slot.
+    pub fn defer(&mut self, before: &Record) -> io::Result<()> {
+        self.trial.take().ok_or_else(invalid)?;
+        let mut next = self.state.clone();
+        next.blocked_through = before.blocked_through.clone();
+        self.commit(next)
+    }
+
     pub fn accept(&mut self) -> io::Result<()> {
         let image = self.trial.take().ok_or_else(invalid)?;
         let mut next = self.state.clone();
@@ -225,21 +234,25 @@ fn replace(source: &Path, target: &Path) -> io::Result<()> {
     fs::rename(source, target)
 }
 
-// Require evidence of a machine boot, not just a service restart. If the
-// previous heartbeat is missing or recent, wait for tomorrow instead.
+// A heartbeat is not evidence of shutdown. Require an independently known
+// continuous off interval ending at this boot. Unknown means wait.
 pub(crate) fn missed(
     now: u64,
     minute: u16,
     second: u16,
     system_uptime: u64,
     last_alive: Option<u64>,
+    powered_off_since: Option<u64>,
 ) -> bool {
     if !(720..1020).contains(&minute) || second >= 60 {
         return false;
     }
     let after_noon = u64::from(minute - 720) * 60 + u64::from(second);
     system_uptime <= after_noon
-        && last_alive.is_some_and(|last| now.saturating_sub(last) > after_noon + 9 * 3600 + 60)
+        && powered_off_since.is_some_and(|off| {
+            now.saturating_sub(off) > after_noon + 9 * 3600
+                && last_alive.is_some_and(|last| last <= off)
+        })
 }
 
 #[cfg(test)]
@@ -250,6 +263,23 @@ mod tests {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         std::fs::create_dir(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_deferred_cutover_neither_selects_the_trial_nor_bans_tomorrows_attempt() {
+        let dir = scratch();
+        let mut store = Store::open(&dir).unwrap();
+        store.stage("0.2.1", "prior", b"old").unwrap();
+        store.accept().unwrap();
+        let before = store.state.clone();
+        store.stage("0.2.2", "next", b"new").unwrap();
+        store.defer(&before).unwrap();
+        assert!(store.accept().is_err());
+        let recovered = Store::open(&dir).unwrap();
+        assert_eq!(recovered.state.version(), "0.2.1");
+        assert!(recovered.can_try("0.2.2"));
+        assert!(!recovered.can_try("0.2.1"));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -313,13 +343,19 @@ mod tests {
     fn restart_after_noon_is_not_enough_to_prove_a_missed_window() {
         let now = 19_000_000;
         let noon = now - 1200;
+        let early = Some(noon - 36_000);
+        // Last poll at 02:58. Service stopped, or machine on until 03:02.
+        let poll = Some(noon - 9 * 3600 - 120);
+        assert!(!missed(now, 740, 0, 600, poll, None));
+        assert!(!missed(now, 740, 0, 600, poll, Some(noon - 9 * 3600 + 120)));
+        assert!(!missed(now, 740, 0, 600, early, None));
         // 12:00:30, powered on at 12:00:10.
-        assert!(missed(now, 720, 30, 20, Some(noon - 36_000)));
-        assert!(!missed(now, 720, 30, 31, Some(noon - 36_000)));
-        assert!(missed(now, 740, 0, 900, Some(noon - 36_000)));
-        assert!(!missed(now, 740, 0, 900, None));
-        assert!(!missed(now, 740, 0, 900, Some(noon - 1200)));
-        assert!(!missed(now, 740, 0, 20_000, Some(noon - 36_000)));
-        assert!(!missed(now, 730, 0, 650, Some(noon - 36_000)));
+        assert!(missed(noon + 30, 720, 30, 20, early, early));
+        assert!(!missed(noon + 30, 720, 30, 31, early, early));
+        assert!(missed(now, 740, 0, 900, early, early));
+        assert!(!missed(now, 740, 0, 900, None, early));
+        assert!(!missed(now, 740, 0, 900, Some(noon - 1200), early));
+        assert!(!missed(now, 740, 0, 20_000, early, early));
+        assert!(!missed(now, 730, 0, 650, early, early));
     }
 }

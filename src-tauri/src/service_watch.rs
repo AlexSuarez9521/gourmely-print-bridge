@@ -4,6 +4,7 @@ use std::io;
 pub(crate) trait Cutover {
     fn drain(&mut self) -> io::Result<()>;
     fn stage(&mut self) -> io::Result<()>;
+    fn recheck(&mut self) -> io::Result<()>;
     fn stop(&mut self) -> io::Result<()>;
     fn start_trial(&mut self) -> io::Result<()>;
     fn commit(&mut self) -> io::Result<()>;
@@ -14,7 +15,7 @@ pub(crate) trait Cutover {
 
 pub(crate) fn switch(c: &mut impl Cutover) -> io::Result<()> {
     c.drain()?;
-    if let Err(error) = c.stage() {
+    if let Err(error) = c.stage().and_then(|_| c.recheck()) {
         c.resume()?;
         return Err(error);
     }
@@ -65,6 +66,16 @@ mod tests {
     }
 
     #[test]
+    fn slow_stage_must_leave_the_original_worker_live_at_the_deadline() {
+        let mut test = Rehearsal::new(Fail::SlowStage);
+        assert!(switch(&mut test).is_err());
+        assert_eq!(test.clock, 720);
+        assert_eq!(test.running, Some("old"));
+        assert!(!test.closed);
+        assert_eq!((test.attempts, test.returned), (0, 0));
+    }
+
+    #[test]
     fn an_unreaped_worker_never_allows_a_second_one() {
         for failure in [Fail::Stuck, Fail::StuckTrial] {
             let mut test = Rehearsal::new(failure);
@@ -98,6 +109,7 @@ mod tests {
         None,
         Busy,
         Checkpoint,
+        SlowStage,
         Stuck,
         Spawn,
         Health,
@@ -108,6 +120,7 @@ mod tests {
 
     struct Rehearsal {
         fail: Fail,
+        clock: u16,
         running: Option<&'static str>,
         closed: bool,
         committed: bool,
@@ -119,6 +132,7 @@ mod tests {
         fn new(fail: Fail) -> Self {
             Self {
                 fail,
+                clock: 719,
                 running: Some("old"),
                 closed: false,
                 committed: false,
@@ -144,7 +158,16 @@ mod tests {
         }
         fn stage(&mut self) -> io::Result<()> {
             assert!(self.closed);
+            if self.fail == Fail::SlowStage {
+                self.clock += 1;
+            }
             self.check(Fail::Checkpoint)
+        }
+        fn recheck(&mut self) -> io::Result<()> {
+            if self.clock >= 720 {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            Ok(())
         }
         fn stop(&mut self) -> io::Result<()> {
             if self.running == Some("old") {

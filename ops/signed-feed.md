@@ -59,6 +59,10 @@ Require ten minutes since both service startup and last print, no open work
 and a confirmed empty queue. The local window is 03:00 inclusive to noon
 exclusive. Only a machine off for that entire window may catch up after
 noon, and only before 17:00. A service restart alone does not qualify.
+This build has no independent source for the previous power-off interval.
+It therefore waits for the next morning, even after a genuine cold boot.
+After staging, it rechecks station, expiry, offer freshness and local time
+before stopping the worker. A late offer leaves the old worker running.
 
 ## Local proof
 

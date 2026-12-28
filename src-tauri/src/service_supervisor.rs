@@ -158,6 +158,10 @@ struct Switch<'a> {
     last_restart: &'a mut Option<Instant>,
     install: &'a Installation,
     proposal: Proposal,
+    before: &'a service_update::Record,
+    station: &'a str,
+    window: Window,
+    platform: &'a Platform,
     live: bool,
 }
 
@@ -189,6 +193,21 @@ impl Cutover for Switch<'_> {
         self.install
             .store()?
             .stage(&offer.version, &offer.signature, &self.proposal.bytes)
+    }
+
+    fn recheck(&mut self) -> io::Result<()> {
+        if (self.platform.station)().as_deref() == Some(self.station)
+            && self.proposal.valid(
+                self.station,
+                self.before.version(),
+                self.window,
+                (self.platform.minute)(),
+            )
+        {
+            return Ok(());
+        }
+        self.install.store()?.defer(self.before)?;
+        Err(io::ErrorKind::TimedOut.into())
     }
 
     fn stop(&mut self) -> io::Result<()> {
@@ -262,6 +281,8 @@ pub(crate) fn run(
             installed
                 .as_ref()
                 .and_then(|s| s.store().ok()?.state.last_alive),
+            // Uptime cannot tell us when the previous session shut down.
+            None,
         )
         .then(|| utc + u64::from(1020 - minute) * 60 - u64::from(second)),
     };
@@ -305,6 +326,10 @@ pub(crate) fn run(
                         worker: &mut worker,
                         last_restart: &mut last_restart,
                         install,
+                        before: &state,
+                        station: &station,
+                        window,
+                        platform: &platform,
                         proposal,
                         live: true,
                     };
