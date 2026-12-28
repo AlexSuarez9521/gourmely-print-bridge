@@ -26,6 +26,10 @@ pub(crate) enum Stage {
     Switch = 6507,
     Config = 6508,
     Permissions = 6509,
+    Create = 6510,
+    Write = 6511,
+    Flush = 6512,
+    Replace = 6513,
 }
 
 impl Stage {

@@ -73,6 +73,7 @@ function Test-LabDiagnostics {
         if ($probe.fail) { throw $leak }
         [pscustomobject]@{ProviderName='GourmelyUpdaterLab';Id=6501;Task=5;Message=$leak}
         [pscustomobject]@{ProviderName='GourmelyUpdaterLab';Id=6501;Task=5;Message=$leak}
+        [pscustomobject]@{ProviderName='GourmelyUpdaterLab';Id=6513;Task=32;Message=$leak}
         [pscustomobject]@{ProviderName=$leak;Id=6490;Task=0;Message=$leak}
         [pscustomobject]@{ProviderName='GourmelyUpdaterLab';Id=6490;Task=$null;Message=$leak}
     }
@@ -92,7 +93,7 @@ function Test-LabDiagnostics {
     Expect-Diagnostic 'supervisor=True listener=True health=True record=True heartbeat=True floor=False'
     $probe.record.feed = @(1L,'HASH')
     Expect-Diagnostic 'supervisor=True listener=True health=True record=True heartbeat=True floor=True'
-    if ((Get-LabStages) -cne 'heartbeat-write:5,supervisor-start:0') { throw 'Event selection failed' }
+    if ((Get-LabStages) -cne 'heartbeat-write:5,replace:32,supervisor-start:0') { throw 'Event selection failed' }
     $probe.fail = $true
     Expect-Diagnostic 'supervisor=unknown listener=unknown health=unknown record=unknown heartbeat=unknown floor=unknown'
     if ((Get-LabStages) -cne 'unavailable') { throw 'Unexpected event error disclosure' }

@@ -43,6 +43,10 @@ function Format-LabStage($Event) {
         6507='engine-switch'
         6508='station-read'
         6509='station-acl'
+        6510='create-temp'
+        6511='write-temp'
+        6512='flush-temp'
+        6513='replace'
     }
     if ($Event.ProviderName -cne 'GourmelyUpdaterLab' -or !$names.ContainsKey($Event.Id)) { return }
     if ($null -eq $Event.Task) { return "$($names[$Event.Id]):0" }

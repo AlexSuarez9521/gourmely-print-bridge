@@ -130,7 +130,7 @@ function Get-LabProgress($version, $sequence) {
 
 function Get-LabStages {
     try {
-        $events = @(Get-WinEvent -FilterHashtable @{LogName='Application'; Id=(6490..6509); StartTime=$traceStart} -ErrorAction Stop |
+        $events = @(Get-WinEvent -FilterHashtable @{LogName='Application'; Id=(6490..6513); StartTime=$traceStart} -ErrorAction Stop |
             Where-Object ProviderName -CEQ 'GourmelyUpdaterLab' |
             ForEach-Object { Format-LabStage $_ } | Select-Object -Unique)
         if ($events.Count) { return $events -join ',' }
@@ -189,6 +189,11 @@ Write-LabSignature 'trusted' $probe
 $env:CARGO_TARGET_DIR = Join-Path $work 'target'
 Push-Location "$PSScriptRoot/../src-tauri"
 try {
+    $pinTest = cargo test --release --locked --lib windows_acl::handoff::tests::runtime_pin_allows_publication_but_not_root_replacement -- --exact --nocapture
+    $pinTest | Write-Host
+    if ($LASTEXITCODE -ne 0 -or !($pinTest -match 'test result: ok. 1 passed; 0 failed;')) {
+        throw 'The pinned update directory must support atomic publication without root replacement'
+    }
     foreach ($version in '0.2.0','0.2.1','0.2.2') { Build-Engine $version }
 } finally { Pop-Location }
 if (@(Get-FileHash "$work/*.exe" | Select-Object -ExpandProperty Hash -Unique).Count -ne 3) {

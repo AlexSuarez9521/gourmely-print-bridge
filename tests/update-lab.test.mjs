@@ -39,6 +39,12 @@ test('only the session-zero supervisor runs the update loop and gates the worker
   assert.match(engine, /#\[cfg\(feature = "service-lab"\)\]\s+if option_env!\("GOURMELY_LAB_FAIL"\)/);
 });
 
+test('the hosted updater requires the real Windows publication probe before service creation', () => {
+  const lab = readFileSync(new URL('ops/update-lab.ps1', cwd), 'utf8');
+  assert.match(lab, /cargo test --release --locked --lib windows_acl::handoff::tests::runtime_pin_allows_publication_but_not_root_replacement -- --exact --nocapture[^]*test result: ok\. 1 passed; 0 failed;[^]*Build-Engine \$version/);
+  assert.match(lab, /Id=\(6490\.\.6513\)/);
+});
+
 test('updater failures expose only lab stage codes and independently sampled readiness', () => {
   const lab = readFileSync(new URL('ops/update-lab.ps1', cwd), 'utf8');
   const trace = readFileSync(new URL('src-tauri/src/update_trace.rs', cwd), 'utf8');

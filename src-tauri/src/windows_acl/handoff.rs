@@ -47,6 +47,50 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn runtime_pin_allows_publication_but_not_root_replacement() {
+        use crate::service_update::Store;
+        use std::fs;
+
+        // A/B on the same volume. The reference may succeed on another
+        // filesystem: report its result, never use it to waive a failure.
+        let unique = || std::env::temp_dir().join(format!("pin-{}", uuid::Uuid::new_v4()));
+        let reference = unique();
+        fs::create_dir(&reference).unwrap();
+        let old = pin(&reference, true).unwrap();
+        let result = Store::open(&reference).unwrap().heartbeat(1);
+        println!(
+            "Migration pin: heartbeat={} stage/os={:?}",
+            result.is_ok(),
+            crate::update_trace::LAST_STAGE.with(|s| s.take())
+        );
+        drop(old);
+        fs::remove_dir_all(reference).unwrap();
+
+        let root = unique();
+        let moved = unique();
+        fs::create_dir(&root).unwrap();
+        let held = pin_runtime(&root).unwrap();
+        let id = directory_id(&held).unwrap();
+        assert!(fs::rename(&root, &moved).is_err());
+        let mut store = Store::open(&root).unwrap();
+        store.heartbeat(1).unwrap();
+        store.heartbeat(2).unwrap();
+        store.observe(1, "fixture").unwrap();
+        store.stage("0.2.1", "fixture", b"inert").unwrap();
+        let reopened = Store::open(&root).unwrap();
+        assert_eq!(reopened.state.last_alive, Some(2));
+        assert_eq!(reopened.state.floor(), Some((1, "fixture")));
+        assert!(!reopened.can_try("0.2.1"));
+        assert_eq!(fs::read(root.join("engine-a.exe")).unwrap(), b"inert");
+        assert_eq!(directory_id(&held).unwrap(), id);
+        assert!(fs::rename(&root, &moved).is_err());
+        drop(held);
+        fs::rename(&root, &moved).unwrap();
+        fs::remove_dir_all(moved).unwrap();
+    }
+
     #[test]
     fn clean_install_is_distinct_from_missing_data_during_a_migration() {
         assert!(plan(false, false, false).is_err()); // upgrade
@@ -257,13 +301,39 @@ pub(crate) fn verify_service_dir() -> io::Result<String> {
 // sharing, no junctions, no multiply-linked files, no recursive ACL change.
 #[cfg(windows)]
 fn pin(path: &std::path::Path, directory: bool) -> io::Result<std::fs::File> {
+    use windows_sys::Win32::{
+        Storage::FileSystem::FILE_SHARE_READ, System::SystemServices::MAXIMUM_ALLOWED,
+    };
+    // The elevated ACL transaction must exclude prior and new writers.
+    open_checked(path, directory, MAXIMUM_ALLOWED, FILE_SHARE_READ)
+}
+
+// Not for migration. The supervisor pins the directory for its entire
+// lifetime, including atomic publication of children. Keep a real read
+// access (not attributes alone), never share DELETE or request ACL writes.
+#[cfg(all(windows, any(test, not(debug_assertions))))]
+fn pin_runtime(path: &std::path::Path) -> io::Result<std::fs::File> {
+    use windows_sys::Win32::Storage::FileSystem::*;
+    open_checked(
+        path,
+        true,
+        FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+    )
+}
+
+#[cfg(windows)]
+fn open_checked(
+    path: &std::path::Path,
+    directory: bool,
+    access: u32,
+    sharing: u32,
+) -> io::Result<std::fs::File> {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
-    use windows_sys::Win32::{Storage::FileSystem::*, System::SystemServices::MAXIMUM_ALLOWED};
+    use windows_sys::Win32::Storage::FileSystem::*;
     let file = std::fs::OpenOptions::new()
-        .access_mode(MAXIMUM_ALLOWED)
-        // A DACL does not revoke an existing writable handle. Reject it,
-        // and exclude writers until every new ACL has been read back.
-        .share_mode(FILE_SHARE_READ)
+        .access_mode(access)
+        .share_mode(sharing)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)?;
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
@@ -323,7 +393,7 @@ pub(crate) fn transfer(restore: bool, allow_new: bool) -> io::Result<()> {
         }
         // Do not adopt a directory that existed before the elevated installation.
         flush()?;
-        check_update_dir(&key, &updates)?;
+        check_update_dir(&key, &updates, pin(&updates, true)?)?;
     }
     if plan(
         exists_or_error(&dir)?,
@@ -398,8 +468,11 @@ pub(crate) fn transfer(restore: bool, allow_new: bool) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-fn check_update_dir(key: &winreg::RegKey, path: &std::path::Path) -> io::Result<std::fs::File> {
-    let dir = pin(path, true).inspect_err(|e| Stage::Pin.failed(e))?;
+fn check_update_dir(
+    key: &winreg::RegKey,
+    path: &std::path::Path,
+    dir: std::fs::File,
+) -> io::Result<std::fs::File> {
     let expected: String = key
         .get_value("UpdateDirectory")
         .inspect_err(|e| Stage::Marker.failed(e))?;
@@ -457,7 +530,8 @@ pub(crate) fn update_dir() -> io::Result<(std::path::PathBuf, std::fs::File)> {
     let path = machine_dir()
         .inspect_err(|e| Stage::Folder.failed(e))?
         .with_file_name("GourmelyPrint.Updates");
-    let handle = check_update_dir(&key, &path)?;
+    let pin = pin_runtime(&path).inspect_err(|e| Stage::Pin.failed(e))?;
+    let handle = check_update_dir(&key, &path, pin)?;
     Ok((path, handle))
 }
 

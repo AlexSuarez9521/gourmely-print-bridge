@@ -111,12 +111,14 @@ impl Store {
 
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         let temp = self.dir.join(format!("{}.part", uuid::Uuid::new_v4()));
-        let mut file = File::create_new(&temp)?;
+        use crate::update_trace::Stage;
+        let mut file = File::create_new(&temp).inspect_err(|e| Stage::Create.failed(e))?;
         let result = (|| {
-            file.write_all(bytes)?;
-            file.sync_all()?;
+            file.write_all(bytes)
+                .inspect_err(|e| Stage::Write.failed(e))?;
+            file.sync_all().inspect_err(|e| Stage::Flush.failed(e))?;
             drop(file);
-            replace(&temp, path)
+            replace(&temp, path).inspect_err(|e| Stage::Replace.failed(e))
         })();
         if result.is_err() {
             let _ = fs::remove_file(temp);
@@ -263,6 +265,30 @@ mod tests {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         std::fs::create_dir(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn heartbeat_errors_locate_publication_and_never_advance_memory() {
+        use crate::update_trace::LAST_STAGE;
+        let root = scratch();
+        let mut store = Store::open(&root).unwrap();
+        fs::remove_dir(&root).unwrap();
+        LAST_STAGE.with(|s| s.set(None));
+        assert!(store.heartbeat(1).is_err());
+        assert_eq!(LAST_STAGE.with(|s| s.take()).map(|v| v.0), Some(6510));
+        assert_eq!(store.state.last_alive, None);
+
+        fs::create_dir(&root).unwrap();
+        let record = root.join("update.json");
+        fs::create_dir(&record).unwrap();
+        assert!(store.heartbeat(2).is_err());
+        assert_eq!(LAST_STAGE.with(|s| s.take()).map(|v| v.0), Some(6513));
+        assert_eq!(store.state.last_alive, None);
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        fs::remove_dir(record).unwrap();
+        store.heartbeat(3).unwrap();
+        assert_eq!(Store::open(&root).unwrap().state.last_alive, Some(3));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
