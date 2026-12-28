@@ -65,8 +65,9 @@ function Assert-UpdateRecord($Record, $Sequence, $Digest, $Version, $Blocked) {
     }
     if ($Version -ceq '0.2.0') {
         if ($null -ne $Record.active) { throw 'Bootstrap is not active' }
-    } elseif ($Record.active.version -cne $Version -or $Record.active.alternate -isnot [bool] -or $Record.active.alternate) {
-        throw 'Expected the verified first slot'
+    } elseif ($Record.active.version -cne $Version -or $Record.active.alternate -isnot [bool] -or
+        $Record.active.alternate -ne ($Version -ceq '0.2.3')) {
+        throw 'Unexpected verified engine slot'
     }
 }
 
@@ -74,5 +75,21 @@ function Assert-Engine($Worker, $Expected, $Service, $Supervisor) {
     if ($Worker -le 0 -or $Service -le 0 -or $Worker -eq $Service -or
         $Worker -ne $Expected -or $Service -ne $Supervisor) {
         throw 'Engine or supervisor changed unexpectedly'
+    }
+}
+
+# Filter on provider and record number, not rendered event text or locale.
+function Get-QueueNotices($Events, $Cursor) {
+    $Events | Where-Object {
+        $_.ProviderName -ceq 'GourmelyPrint' -and $_.RecordId -gt $Cursor -and $_.Id -in @(6520,6521)
+    } | Sort-Object RecordId
+}
+
+function Assert-QueueHistory($Events, $Cursor, [datetime]$Started) {
+    $rows = @(Get-QueueNotices $Events $Cursor)
+    if ($rows.Count -ne 2 -or $rows[0].Id -ne 6520 -or $rows[1].Id -ne 6521 -or
+        $rows[0].RecordId -ge $rows[1].RecordId -or $null -eq $rows[1].TimeCreated -or
+        $rows[1].TimeCreated.ToUniversalTime() -gt $Started.ToUniversalTime()) {
+        throw 'Expected one postponement and one warning before the next worker started'
     }
 }

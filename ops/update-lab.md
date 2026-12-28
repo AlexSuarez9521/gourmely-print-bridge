@@ -9,8 +9,8 @@ checks. The Windows script refuses local execution.
 
 The disposable worker creates two temporary Tauri key pairs. Only the trusted
 public key enters the lab build. The worker rebuilds 0.2.0 (SCM supervisor and
-initial engine), 0.2.1 (healthy) and 0.2.2 (unresponsive) separately. It uses
-a synthetic paired station, an empty virtual queue and the [signed feed
+initial engine), 0.2.1 (healthy), 0.2.2 (unresponsive) and 0.2.3 (healthy) separately. It uses
+a synthetic paired station, disposable loopback queues and the [signed feed
 format](signed-feed.md) under `C:\ProgramData\GourmelyPrintLabFeed`.
 The virtual service account has read access to the feed, not the signing keys.
 This job uploads nothing. Only the installer job may retain its lab MSI
@@ -26,9 +26,20 @@ The lab looks for the unresponsive second slot and measures the time
 until the first slot returns with a new PID. It checks the same healthy PID
 and the recorded failure floor over two 18-second intervals, including a
 higher signed sequence reoffering the failed version. The SCM supervisor
-must remain the same throughout. Finally it offers the old signed manifest
+must remain the same throughout. It then offers the old signed manifest
 and signature byte for byte. The higher floor and engine must not change. The log reports observed intervals, not
 a guarantee against future retries.
+
+Before the first successful switch, hold one unrelated document on
+a paused virtual queue. Require no deferral, no output and the original
+job intact. After recovery and replay refusal, the verified engine accepts
+a numbered synthetic WSS ticket on a second paused queue. Sequence 9
+must leave the original PID and trial floor in place with event 6520,
+then log 6521 before the healthy 0.2.3 worker starts. Both IDs and
+submission times must survive. No queue resumes; the VM is disposable.
+The lab compresses the hour to 30 seconds and minimum observation to
+three seconds. Rust tests exercise production intervals using synthetic
+times. Neither is proof of a real printer or a physical ticket.
 
 If the 90-second wait expires, the run still fails. Its final sample reports
 the supervisor, listener, expected engine health, update record, positive

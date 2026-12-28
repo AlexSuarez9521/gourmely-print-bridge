@@ -92,11 +92,44 @@ at both instants. A verified change or overnight wake starts a fresh idle
 wait. An unverified correction may require a service restart. The configured local time zone must be correct.
 The accelerated file-backed lab build does not verify production timing.
 
-All windows require no active print and confirmed empty queues. Even an
-old stuck job in an unused queue blocks the switch. After staging, with
-new work held, the supervisor waits up to two seconds for a second queue
-snapshot and rechecks station, expiry, offer freshness and local time.
-A failed check leaves the original worker in service.
+## Held jobs during automatic engine updates
+
+Neither the local nor the relay path may have pending work. That rule has
+no timeout. A job already handed to Windows is different: the spooler
+can keep it even when the engine is replaced.
+
+* Before calling the spooler, the service marks the exact destination in
+  the protected update directory. A zero-byte file holds only a timestamp;
+  its name includes a digest of the queue name, not ticket or user data.
+  A failed write blocks automatic handover for that worker, not printing.
+* Look back seven days to cover a weekly shift. Enumerate installed names
+  with [level 4](https://learn.microsoft.com/en-us/windows/win32/printdocs/printer-info-4)
+  and query jobs only on marked, recent destinations. This can delay a
+  switch for a different application's job on a shared queue. A renamed
+  or removed printer is not the same destination. Old markers may remain
+  on disk. This policy does not relax the MSI interlock.
+* A pending job defers the switch for one hour from its Windows
+  [submission time](https://learn.microsoft.com/en-us/windows/win32/printdocs/job-info-1).
+  That is twice the longest quiet period, enough for two closing pauses
+  without making a forgotten job a permanent veto. Require another
+  observation at least a minute later even if already old. Count down
+  monotonically after first sight; a missing or future submission gets
+  the full hour. A new ID, submission, queue or page count is a new
+  observation. Resuming a job or entering a new active phase starts
+  a full hour even before the first completed page. If that phase
+  stays frozen it still expires. Every job must clear this check.
+* In **Windows Logs → Application**, filter source **GourmelyPrint**:
+  **6520** means delayed; **6521** means jobs remain but no longer block
+  an otherwise safe update. Check the paper and spooler before any manual
+  reprint. Neither event confirms delivery. The text is in the event data
+  even without a [registered message DLL](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-registereventsourcew).
+  Failure to report the overdue state is not permission to switch.
+
+The supervisor rechecks the queues after staging with new work held
+(two-second limit), as well as station, expiry, offer freshness and local
+time. Unknown queue results do not authorize switching. An unresponsive
+driver on a recently used queue can still prevent updates, not printing.
+The updater never cancels, resends or removes a document.
 
 ## Local proof
 

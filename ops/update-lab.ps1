@@ -39,6 +39,7 @@ function Write-LabSignature([ValidateSet('trusted','foreign')]$KeyName, [string]
 }
 
 function Build-Engine($version) {
+    if (Test-Path Env:GOURMELY_LAB_FAIL) { Remove-Item Env:GOURMELY_LAB_FAIL }
     $env:GOURMELY_LAB_ENGINE_VERSION = $version
     if ($version -eq '0.2.2') { $env:GOURMELY_LAB_FAIL = '1' }
     cargo clean --release --locked -p print-bridge
@@ -103,7 +104,9 @@ function Get-HealthyEngine($version) {
     $svc = Service
     $owners = @(Get-NetTCPConnection -State Listen -LocalPort 8181)
     $workers = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$supervisor AND (Name='print-bridge.exe' OR Name='engine-a.exe' OR Name='engine-b.exe')")
-    $expected = if ($version -eq '0.2.0') { $bootstrap } else { "$updates\engine-a.exe" }
+    $expected = if ($version -eq '0.2.0') { $bootstrap }
+                elseif ($version -eq '0.2.3') { "$updates\engine-b.exe" }
+                else { "$updates\engine-a.exe" }
     if ($svc.State -ne 'Running' -or $svc.StartName -ne $account -or $svc.ProcessId -ne $supervisor -or
         $workers.Count -ne 1 -or $owners.Count -ne 1 -or $owners[0].LocalAddress -ne '127.0.0.1' -or
         $workers[0].ExecutablePath -ne $expected -or $workers[0].SessionId -ne 0 -or
@@ -155,6 +158,7 @@ function Wait-Active($version, $sequence, $blocked, $previous = 0) {
         if (!$record -or !$record.feed -or $record.feed[0] -lt $sequence) { continue }
         if ($blocked -and $record.blocked_through -ne $blocked) { continue }
         if ($version -eq '0.2.1' -and $null -eq $record.active) { continue }
+        if ($version -eq '0.2.3' -and $record.active.version -eq '0.2.1') { continue }
         Assert-UpdateRecord $record $sequence $digests[$sequence] $version $blocked
         $worker = Get-HealthyEngine $version
         if (!$worker -or $worker -eq $previous) { continue }
@@ -192,6 +196,56 @@ function Assert-Stable($version, $sequence, $blocked, $expected, $seconds, [int]
     Write-Host "$version stable across $($timer.ElapsedMilliseconds) ms, feed floor $sequence"
 }
 
+# Hosted VM only. Both fixtures use a private loopback port and remain
+# paused until the VM is discarded. No mutation of existing queues or jobs.
+function New-PausedQueue([ValidateSet('M649-Other','CAJA')]$Name) {
+    if (Get-Printer | Where-Object Name -eq $Name) { throw 'Fixture name in use' }
+    Add-Printer -Name $Name -DriverName $driver -PortName $port
+    $target = @(Get-CimInstance Win32_Printer -Filter "Name='$Name'")
+    $endpoint = Get-PrinterPort -Name $port
+    if ($target.Count -ne 1 -or $target[0].Shared -or $target[0].PortName -ne $port -or
+        $target[0].DriverName -ne $driver -or $endpoint.PrinterHostAddress -ne '127.0.0.1' -or
+        $endpoint.PortNumber -ne $receiver.LocalEndpoint.Port -or (Get-PrintJob -PrinterName $Name)) {
+        throw 'Unverified disposable queue'
+    }
+    if ((Invoke-CimMethod -InputObject $target[0] -MethodName Pause).ReturnValue -ne 0) {
+        throw 'Could not pause disposable queue'
+    }
+}
+
+function Held-Job($Name) {
+    $rows = @(Get-PrintJob -PrinterName $Name)
+    if ($rows.Count -ne 1 -or $receiver.Pending()) { throw 'Expected exactly one held job and no output' }
+    [pscustomobject]@{Queue=$Name; Id=$rows[0].Id; Submitted=$rows[0].SubmittedTime.ToUniversalTime().Ticks}
+}
+
+function Assert-UnchangedJob($Before) {
+    $after = Held-Job $Before.Queue
+    if ($after.Id -ne $Before.Id -or $after.Submitted -ne $Before.Submitted) { throw 'Held job was replaced' }
+}
+
+function Send-HeldTicket($worker) {
+    # Use the kit's TLS transport but pin the lab's verified active slot A.
+    # The separate supervised-trial kit must still reject a downloaded slot.
+    . "$PSScriptRoot/trial/channel.ps1"
+    Initialize-TrialChannel
+    Assert-Engine (Get-HealthyEngine '0.2.1') $worker (Service).ProcessId $supervisor
+    $wire = New-TrialTransport
+    try {
+        $peer = @(Get-NetTCPConnection -State Established -LocalPort 8181 -RemotePort $wire.Port)
+        if ($peer.Count -ne 1 -or $peer[0].LocalAddress -ne '127.0.0.1' -or
+            $peer[0].RemoteAddress -ne '127.0.0.1' -or $peer[0].OwningProcess -ne $worker -or
+            (Get-FileHash $config).Hash -cne $configHash) { throw 'Unverified lab connection' }
+        if ($wire.Exchange('/print', 1, [guid]::NewGuid()) -ne $true) { throw 'Missing lab acknowledgement' }
+    } finally { $wire.Dispose() }
+}
+
+function Read-ApplicationSince($Cursor) {
+    $events = @(Get-WinEvent -LogName Application -MaxEvents 1024)
+    if ($Cursor -le 0 -or !$events.Count -or $events[-1].RecordId -gt $Cursor) { throw 'Incomplete event history' }
+    $events
+}
+
 if ($identity -notmatch '^S-1-5-21-\d+-\d+-\d+-\d+$' -or $env:ProgramData -ne 'C:\ProgramData' -or
     (Service) -or (Get-Process print-bridge,engine-a,engine-b -ErrorAction SilentlyContinue) -or
     (Get-NetTCPConnection -LocalPort 8181 -State Listen -ErrorAction SilentlyContinue)) {
@@ -219,10 +273,10 @@ try {
     if ($LASTEXITCODE -ne 0 -or !($pinTest -match 'test result: ok. 1 passed; 0 failed;')) {
         throw 'The pinned update directory must support atomic publication without root replacement'
     }
-    foreach ($version in '0.2.0','0.2.1','0.2.2') { Build-Engine $version }
+    foreach ($version in '0.2.0','0.2.1','0.2.2','0.2.3') { Build-Engine $version }
 } finally { Pop-Location }
-if (@(Get-FileHash "$work/*.exe" | Select-Object -ExpandProperty Hash -Unique).Count -ne 3) {
-    throw 'Expected three different engine builds'
+if (@(Get-FileHash "$work/*.exe" | Select-Object -ExpandProperty Hash -Unique).Count -ne 4) {
+    throw 'Expected four different engine builds'
 }
 
 Start-Service Spooler
@@ -277,9 +331,22 @@ Prepare-Feed 4 '0.2.1' -Excluded
 Assert-Engine (Wait-Active '0.2.0' 4 $null) $initial (Service).ProcessId $supervisor
 Assert-Stable '0.2.0' 4 $null $initial 9
 Write-Host 'Another station: no trial'
+$driver = 'Generic / Text Only'
+if (!(Get-PrinterDriver -Name $driver -ErrorAction SilentlyContinue)) { Add-PrinterDriver -Name $driver }
+$receiver = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+$receiver.Start()
+$port = "BridgeLab-$([guid]::NewGuid())"
+Add-PrinterPort -Name $port -PrinterHostAddress 127.0.0.1 -PortNumber $receiver.LocalEndpoint.Port
+New-PausedQueue 'M649-Other'
+'Unrelated document' | Out-Printer -Name 'M649-Other'
+$foreign = Held-Job 'M649-Other'
+$before = (Get-WinEvent -LogName Application -MaxEvents 1).RecordId
 Prepare-Feed 5 '0.2.1'
 $good = Wait-Active '0.2.1' 5 '0.2.1' $initial
 Assert-Stable '0.2.1' 5 '0.2.1' $good 15
+Assert-UnchangedJob $foreign
+if (Get-QueueNotices (Read-ApplicationSince $before) $before) { throw 'Unrelated work delayed the update' }
+Write-Host '0.2.1 active with an unrelated held job untouched; no queue warnings.'
 
 # Pause a valid next image for this exact station. Wait for its signed
 # sequence in durable state, not just an unchanged PID during a timeout.
@@ -305,5 +372,25 @@ Assert-Stable '0.2.1' 8 '0.2.2' $restored 18
 Publish-LabOffer 7
 Assert-Stable '0.2.1' 8 '0.2.2' $restored 15 -Rejection 6514
 Write-Host 'Older signed offer refused; same supervisor, engine, sequence and trial floor.'
+# A fresh service ticket must postpone the update even after the service
+# has gone quiet. Then the warning MUST predate activation, not follow it.
+New-PausedQueue 'CAJA'
+Send-HeldTicket $restored
+$ours = Held-Job 'CAJA'
+$cursor = (Get-WinEvent -LogName Application -MaxEvents 1).RecordId
+Prepare-Feed 9 '0.2.3'
+Assert-Engine (Wait-Active '0.2.1' 9 '0.2.2') $restored (Service).ProcessId $supervisor
+Assert-Stable '0.2.1' 9 '0.2.2' $restored 6
+$waiting = @(Get-QueueNotices (Read-ApplicationSince $cursor) $cursor)
+if ($waiting.Count -ne 1 -or $waiting[0].Id -ne 6520) { throw 'Missing deferral with old worker still healthy' }
+Write-Host '6520: postponed with held service job; original worker and trial floor unchanged.'
+$next = Wait-Active '0.2.3' 9 '0.2.3' $restored
+Assert-Stable '0.2.3' 9 '0.2.3' $next 12
+$started = (Get-CimInstance Win32_Process -Filter "ProcessId=$next").CreationDate
+Assert-QueueHistory (Read-ApplicationSince $cursor) $cursor $started
+Assert-UnchangedJob $ours
+Assert-UnchangedJob $foreign
+Write-Host '6521 before healthy 0.2.3; both held jobs unchanged; no loopback output.'
 Stop-Service GourmelyPrint
+$receiver.Stop()
 Write-Host 'Updater lab passed. Simulated clock, file feed and synthetic station; no reboot, live feed or physical printing.'

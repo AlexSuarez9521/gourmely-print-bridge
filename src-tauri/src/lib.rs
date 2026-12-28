@@ -39,6 +39,8 @@ mod service_poll;
 #[cfg(any(test, all(windows, not(debug_assertions))))]
 mod service_process;
 #[cfg(any(test, all(windows, not(debug_assertions))))]
+mod service_queues;
+#[cfg(any(test, all(windows, not(debug_assertions))))]
 #[cfg_attr(test, allow(dead_code))]
 mod service_supervisor;
 #[cfg(any(test, all(windows, not(debug_assertions))))]

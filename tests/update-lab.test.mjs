@@ -112,3 +112,23 @@ test('refusals require an observed poll and the matching rejection after publica
   assert.match(lab, /-WrongManifest\nAssert-Stable [^\n]+ -Rejection 6515\n/);
   assert.match(lab, /-WrongImage\nAssert-Engine [^\n]+\nAssert-Stable [^\n]+ -Rejection 6516\n/);
 });
+
+test('the updater scopes its queue probe without weakening setup or the active engine gate', () => {
+  const code = name => readFileSync(new URL('src-tauri/src/' + name + '.rs', cwd), 'utf8').replaceAll('\r\n', '\n');
+  assert.match(code('service'), /queues: crate::service_queues::ready,/);
+  assert.match(code('upgrade_guard'), /windows_runtime::queues_empty\(\)/);
+  assert.match(code('service'), /maintenance::hold_at_boot\(\);[^]*service_queues::enable\(\);[^]*let _runtime = start\(\)/);
+  assert.match(code('printer'), /find_printer\(printer_name\)\?;[^]*service_queues::before_print\(&printer.name\);[^]*\.print\(bytes, opts\)/);
+  assert.match(code('maintenance'), /service_queues::tracked\(\)\s+&& ENGINE\.drain/);
+  const reader = code('service_queues/windows');
+  assert.doesNotMatch(reader, /SetJob|SetPrinter|DeletePrinter|StartDoc|WritePrinter|pDocument|pUserName/);
+  assert.match(reader, /recent\([^]*OpenPrinterW\(/);
+});
+
+test('one hosted rehearsal exercises both held queues and a real, healthy switch', () => {
+  const lab = readFileSync(new URL('ops/update-lab.ps1', cwd), 'utf8').replaceAll('\r\n', '\n');
+  assert.match(lab, /Assert-UpdateRunner [^]*New-PausedQueue 'M649-Other'[^]*Out-Printer -Name 'M649-Other'[^]*Prepare-Feed 5 '0\.2\.1'[^]*Assert-UnchangedJob \$foreign/);
+  assert.match(lab, /New-PausedQueue 'CAJA'[^]*Send-HeldTicket \$restored[^]*Prepare-Feed 9 '0\.2\.3'[^]*Assert-Stable '0\.2\.1' 9 '0\.2\.2' \$restored[^]*Wait-Active '0\.2\.3' 9 '0\.2\.3' \$restored[^]*Assert-QueueHistory[^]*Assert-UnchangedJob \$ours/);
+  assert.match(lab, /Get-NetTCPConnection -State Established[^]*\.OwningProcess -ne \$worker[^]*\.Exchange\('\/print', 1,/);
+  assert.doesNotMatch(lab, /Remove-PrintJob|Resume-PrintJob|Restart-PrintJob|Remove-Printer|Set-Printer|\.Resume\(/i);
+});

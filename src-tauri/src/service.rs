@@ -89,7 +89,7 @@ unsafe extern "system" fn service_main(_: u32, _: *mut *mut u16) {
             service_supervisor::Platform {
                 station: crate::windows_acl::handoff::station_for_update,
                 clocks: windows_runtime::clocks,
-                queues: windows_runtime::queues_empty,
+                queues: crate::service_queues::ready,
                 directory: crate::windows_acl::handoff::update_dir,
             },
             || report(SERVICE_RUNNING, 0),
@@ -114,6 +114,7 @@ unsafe extern "system" fn service_main(_: u32, _: *mut *mut u16) {
 pub fn engine() -> io::Result<()> {
     windows_runtime::require_service_user()?;
     maintenance::hold_at_boot();
+    crate::service_queues::enable();
     #[cfg(feature = "service-lab")]
     if option_env!("GOURMELY_LAB_FAIL").is_some() {
         thread::sleep(Duration::from_secs(30));

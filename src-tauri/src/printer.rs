@@ -55,6 +55,8 @@ pub fn print_raw(printer_name: &str, bytes: &[u8]) -> BridgeResult<u32> {
         return print_to_sink(&dir, printer_name, bytes);
     }
     let printer = find_printer(printer_name)?;
+    #[cfg(all(windows, not(debug_assertions)))]
+    crate::service_queues::before_print(&printer.name);
     // RAW (no-conversion) datatype is what ESC/POS thermal printers need;
     // the spooler must pass bytes through untouched.
     let opts = PrinterJobOptions {
@@ -65,8 +67,7 @@ pub fn print_raw(printer_name: &str, bytes: &[u8]) -> BridgeResult<u32> {
     printer
         .print(bytes, opts)
         .map_err(|e| BridgeError::SpoolerFailed(format!("{e:?}")))?;
-    // `printers` crate doesn't expose the spooler job id; surface 0 so
-    // the wire response shape stays consistent.
+    // Preserve the existing wire result; native job IDs are local to a queue.
     Ok(0)
 }
 

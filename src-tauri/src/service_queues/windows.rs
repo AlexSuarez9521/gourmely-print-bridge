@@ -1,0 +1,211 @@
+//! Keep registration in the engine. Only the supervisor polls the spooler.
+use super::*;
+use std::{
+    mem::size_of,
+    ptr::{null, null_mut},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        LazyLock, Mutex, OnceLock,
+    },
+};
+use windows_sys::{
+    core::w,
+    Win32::{
+        Foundation::FILETIME,
+        Graphics::Printing::*,
+        System::{EventLog::*, Time::SystemTimeToFileTime},
+    },
+};
+
+static ENGINE: OnceLock<Option<(PathBuf, fs::File)>> = OnceLock::new();
+static LOST: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn enable() {
+    ENGINE.get_or_init(|| crate::windows_acl::handoff::update_dir().ok());
+}
+
+pub(crate) fn before_print(name: &str) {
+    let Some(root) = ENGINE.get() else { return }; // desktop mode
+    if !root
+        .as_ref()
+        .is_some_and(|(dir, _)| remember(dir, name, SystemTime::now()).is_ok())
+    {
+        // Do not lose a ticket or let the running engine attest to a quiet
+        // spooler when its routing marker could not be recorded.
+        LOST.store(true, Ordering::Release);
+    }
+}
+pub(crate) fn tracked() -> bool {
+    !LOST.load(Ordering::Acquire)
+}
+
+pub(crate) fn ready() -> Option<bool> {
+    static WATCH: LazyLock<Mutex<Watch>> = LazyLock::new(Mutex::default);
+    let (dir, _pin) = crate::windows_acl::handoff::update_dir().ok()?;
+    let jobs = read_jobs(&dir);
+    WATCH
+        .lock()
+        .ok()?
+        .ready(jobs, crate::service_poll::now(), Instant::now(), report)
+}
+
+// Level 4 reads the installed names from the registry rather than opening
+// network printers. Only an exact, recent service destination gets an RPC.
+fn read_jobs(root: &Path) -> Option<Vec<Job>> {
+    let mut storage = vec![0usize; (1024 * 1024) / size_of::<usize>()];
+    let bytes = std::mem::size_of_val(&storage[..]);
+    let (mut written, mut count) = (0, 0);
+    let start = storage.as_mut_ptr().cast::<u8>();
+    // SAFETY: initialized aligned byte buffer outlives its records and names.
+    if unsafe {
+        EnumPrintersW(
+            PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS,
+            null(),
+            4,
+            start,
+            bytes as u32,
+            &mut written,
+            &mut count,
+        )
+    } == 0
+    {
+        return None;
+    }
+    let used = written as usize;
+    let rows = (count as usize).checked_mul(size_of::<PRINTER_INFO_4W>())?;
+    if used > bytes || rows > used {
+        return None;
+    }
+    let mut jobs = Vec::new();
+    let at = SystemTime::now();
+    for i in 0..count as usize {
+        // SAFETY: each fixed-size record fits within rows. Never dereference
+        // an API-returned string pointer before checking bounds and alignment.
+        let p = unsafe { start.cast::<PRINTER_INFO_4W>().add(i).read().pPrinterName };
+        let offset = (p as usize).checked_sub(start as usize)?;
+        if offset < rows || offset >= used || offset % 2 != 0 {
+            return None;
+        }
+        // SAFETY: bounded view of the initialized trailing UTF-16 data.
+        let wide = unsafe {
+            std::slice::from_raw_parts(start.add(offset).cast::<u16>(), (used - offset) / 2)
+        };
+        let n = wide.iter().position(|&ch| ch == 0)?;
+        let name = String::from_utf16(&wide[..n]).ok()?;
+        if !recent(root, &name, at)? {
+            continue;
+        }
+        let mut printer = PRINTER_HANDLE::default();
+        // SAFETY: name is NUL terminated, use default print access, no document.
+        if unsafe { OpenPrinterW(wide.as_ptr(), &mut printer, null()) } == 0 {
+            return None;
+        }
+        let result = append(printer, Sha256::digest(name.as_bytes()).into(), &mut jobs);
+        // SAFETY: close exactly the handle opened above, including on errors.
+        unsafe { ClosePrinter(printer) };
+        result?;
+    }
+    Some(jobs)
+}
+
+fn append(printer: PRINTER_HANDLE, queue: [u8; 32], jobs: &mut Vec<Job>) -> Option<()> {
+    const MAX: u32 = 4096;
+    let mut rows = vec![JOB_INFO_1W::default(); (2 * 1024 * 1024) / size_of::<JOB_INFO_1W>()];
+    let capacity = std::mem::size_of_val(&rows[..]);
+    let (mut written, mut count) = (0, 0);
+    // SAFETY: bounded contiguous storage for rows and trailing strings.
+    // Ignore all spooler string fields, including document and user names.
+    if unsafe {
+        EnumJobsW(
+            printer,
+            0,
+            MAX,
+            1,
+            rows.as_mut_ptr().cast(),
+            capacity as u32,
+            &mut written,
+            &mut count,
+        )
+    } == 0
+        || count >= MAX
+        || written as usize > capacity
+        || (count as usize).checked_mul(size_of::<JOB_INFO_1W>())? > written as usize
+        || jobs.len() + count as usize > MAX as usize
+    {
+        return None;
+    }
+    for row in rows.get(..count as usize)? {
+        let mut time = FILETIME::default();
+        // SAFETY: Submitted is UTC; a missing timestamp earns no age credit.
+        let submitted = if unsafe { SystemTimeToFileTime(&row.Submitted, &mut time) } != 0 {
+            let ticks = (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+            (ticks / 10_000_000).saturating_sub(11_644_473_600)
+        } else {
+            0
+        };
+        jobs.push(Job {
+            queue,
+            id: row.JobId,
+            submitted,
+            pages: row.PagesPrinted,
+            activity: active_phase(row.Status),
+        });
+    }
+    Some(())
+}
+
+// Error flags can flap on a dead printer. Only an actual transition
+// into a work phase (including resuming the first page) renews the hour.
+fn active_phase(status: u32) -> u32 {
+    let held = JOB_STATUS_PAUSED
+        | JOB_STATUS_ERROR
+        | JOB_STATUS_OFFLINE
+        | JOB_STATUS_PAPEROUT
+        | JOB_STATUS_BLOCKED_DEVQ
+        | JOB_STATUS_USER_INTERVENTION;
+    if status & held != 0 {
+        return 0;
+    }
+    status
+        & (JOB_STATUS_SPOOLING
+            | JOB_STATUS_PRINTING
+            | JOB_STATUS_RESTART
+            | JOB_STATUS_RENDERING_LOCALLY)
+}
+
+#[test]
+fn paused_job_resuming_is_new_activity_even_with_zero_pages_printed() {
+    assert_eq!(active_phase(JOB_STATUS_PAUSED), 0);
+    assert_eq!(active_phase(JOB_STATUS_PAUSED | JOB_STATUS_PRINTING), 0);
+    assert_ne!(active_phase(JOB_STATUS_PRINTING), 0);
+}
+
+// Operator-visible warning with a fixed event ID and a static insertion
+// string only. No registry changes or dependency on lab instrumentation.
+fn report(overdue: bool) -> bool {
+    let (id, text) = if overdue {
+        (6521,w!("GourmelyPrint: la cola sigue pendiente. Se permite actualizar el motor sin borrar ni reenviar trabajos. Revisa el papel."))
+    } else {
+        (6520,w!("GourmelyPrint: actualización aplazada por trabajos en una cola de impresión utilizada recientemente."))
+    };
+    // SAFETY: local event log and static wide strings; the handle is ours.
+    unsafe {
+        let source = RegisterEventSourceW(null(), w!("GourmelyPrint"));
+        if source.is_null() {
+            return false;
+        }
+        let ok = ReportEventW(
+            source,
+            EVENTLOG_WARNING_TYPE,
+            0,
+            id,
+            null_mut(),
+            1,
+            0,
+            &text,
+            null(),
+        );
+        DeregisterEventSource(source);
+        ok != 0
+    }
+}

@@ -76,7 +76,8 @@ pub(crate) fn hold_at_boot() {
 }
 #[cfg(all(windows, not(debug_assertions)))]
 pub(crate) fn drain() -> bool {
-    ENGINE.drain(Instant::now(), crate::windows_runtime::clocks().0)
+    crate::service_queues::tracked()
+        && ENGINE.drain(Instant::now(), crate::windows_runtime::clocks().0)
 }
 #[cfg(all(windows, not(debug_assertions)))]
 pub(crate) fn resume() {
@@ -106,6 +107,8 @@ mod tests {
         let first = gate.enter().unwrap();
         let second = gate.enter().unwrap();
         assert!(!gate.drain(late, 240));
+        // Even an expired spooler hold cannot override an engine permit.
+        assert!(!gate.drain(start + std::time::Duration::from_secs(7200), 240));
         drop(first);
         assert!(!gate.drain(late, 240));
         drop(second);

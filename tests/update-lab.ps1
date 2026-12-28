@@ -189,4 +189,24 @@ try {
 } finally {
     [IO.Directory]::Delete($work, $true)
 }
+
+# After the failed second slot, the next healthy build must really use B.
+$next = $sample.Replace('0.2.1','0.2.3').Replace('0.2.2','0.2.3') | ConvertFrom-Json
+Reject { Assert-UpdateRecord $next 7 'HASH' '0.2.3' '0.2.3' }
+$next.active.alternate = $true
+Assert-UpdateRecord $next 7 'HASH' '0.2.3' '0.2.3'
+
+$birth = [datetime]'2026-01-02T01:15:02Z'
+function EventRow($Id, $Record, $Seconds) {
+    [pscustomobject]@{ProviderName='GourmelyPrint'; Id=$Id; RecordId=$Record; TimeCreated=$birth.AddSeconds($Seconds)}
+}
+$wait = EventRow 6520 30 -20
+$late = EventRow 6521 31 -1
+Assert-QueueHistory @($late,$wait) 29 $birth
+Reject { Assert-QueueHistory @($late,$wait) 30 $birth }
+Reject { Assert-QueueHistory @($late) 29 $birth }
+Reject { Assert-QueueHistory @($wait,(EventRow 6521 31 1)) 29 $birth }
+Reject { Assert-QueueHistory @($wait,(EventRow 6521 29 -1)) 28 $birth }
+$late.ProviderName = 'Another source'
+Reject { Assert-QueueHistory @($late,$wait) 29 $birth }
 Write-Host 'Update lab probes passed'
