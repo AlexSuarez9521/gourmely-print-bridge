@@ -67,7 +67,8 @@ window the service has two more chances on that business day:
   idle for 30 minutes. A 17:00 boot can therefore update at 17:10, or
   at 22:45 if the last print finished at 22:15. Polls are not exact timers.
 
-The supervisor takes a snapshot before its first heartbeat. Windows
+The supervisor samples at startup and before each heartbeat, so the same
+process can detect a full overnight sleep before replacing the last poll time. Windows
 [uptime](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount64)
 must place the boot after noon. If a hybrid startup retains older uptime,
 Windows must independently report [a sleep and wake](https://learn.microsoft.com/en-us/windows/win32/api/powerbase/nf-powerbase-callntpowerinformation)
@@ -84,10 +85,11 @@ floor. No update needs to finish for printing to resume.
 The production client checks the final HTTPS responses for the manifest
 and signature. Each must carry one [Date](https://www.rfc-editor.org/rfc/rfc9110.html#section-6.6.1)
 within two minutes of UTC. A stale cached response can defer the update.
-Date never replaces the signature or its validity checks. UTC, local
-time and Windows uptime must track monotonic elapsed time within two
-seconds of the startup snapshot. A clock correction may therefore require
-a service restart. The configured local time zone must be correct.
+Date never replaces the signature or its validity checks. UTC and uptime
+must track monotonic elapsed time within two seconds. A local offset change
+must match [Windows rules](https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/nf-timezoneapi-systemtimetotzspecificlocaltimeex)
+at both instants. A verified change or overnight wake starts a fresh idle
+wait. An unverified correction may require a service restart. The configured local time zone must be correct.
 The accelerated file-backed lab build does not verify production timing.
 
 All windows require no active print and confirmed empty queues. Even an

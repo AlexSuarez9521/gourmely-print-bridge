@@ -44,6 +44,47 @@ impl Sample {
     }
 }
 
+// Verify both instants against a single snapshot of Windows' historical
+// time-zone rules. A one-hour jump alone is not evidence of daylight saving.
+#[cfg(all(windows, not(debug_assertions), not(feature = "service-lab")))]
+fn same_zone(first: Sample, last: Sample) -> bool {
+    use windows_sys::Win32::{
+        Foundation::{FILETIME, SYSTEMTIME},
+        System::Time::*,
+    };
+    let mut zone = DYNAMIC_TIME_ZONE_INFORMATION::default();
+    // SAFETY: local initialized structures, synchronous writes, no retained pointers.
+    if unsafe { GetDynamicTimeZoneInformation(&mut zone) } == TIME_ZONE_ID_INVALID {
+        return false;
+    }
+    [first, last].into_iter().all(|s| {
+        let Some(t) = s
+            .utc
+            .checked_add(11644473600)
+            .and_then(|v| v.checked_mul(10000000))
+        else {
+            return false;
+        };
+        let file = FILETIME {
+            dwLowDateTime: t as u32,
+            dwHighDateTime: (t >> 32) as u32,
+        };
+        let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+        // SAFETY: zone and file remain alive; the two outputs do not alias.
+        if unsafe {
+            FileTimeToSystemTime(&file, &mut utc) == 0
+                || SystemTimeToTzSpecificLocalTimeEx(&zone, &utc, &mut local) == 0
+        } {
+            return false;
+        }
+        let actual = u64::from(local.wHour) * 3600
+            + u64::from(local.wMinute) * 60
+            + u64::from(local.wSecond);
+        let diff = actual.abs_diff(s.local);
+        diff <= 2 || diff >= 86398
+    })
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Window {
     start: Sample,
@@ -86,7 +127,39 @@ impl Window {
             && sleep <= since_poll
             && sleep > since_noon + 9 * 3600
             && wake < since_noon)
-            .then_some(wake)
+            // The first poll can land in the first second after a real wake.
+            .then_some(wake.max(1))
+    }
+
+    // Polling can resume in the same process after an overnight sleep.
+    // Never rebase just because the local clock or a heartbeat changed.
+    #[cfg(any(test, not(feature = "service-lab")))]
+    fn advance(self, next: Self, zone: fn(Sample, Sample) -> bool) -> Self {
+        let Some((elapsed, skew)) = self.progress(next.start) else {
+            return self;
+        };
+        let offset_change = skew > 2;
+        if offset_change && !zone(self.start, next.start) {
+            return self;
+        }
+        let woke = next
+            .sleep_wake
+            .is_some_and(|(_, age)| age < elapsed && next.startup_age() == Some(age.max(1)));
+        if offset_change || woke {
+            next
+        } else {
+            self
+        }
+    }
+
+    pub fn before_poll(self, last_alive: Option<u64>) -> Self {
+        #[cfg(all(windows, not(debug_assertions), not(feature = "service-lab")))]
+        return self.advance(Self::open(self.clocks, last_alive), same_zone);
+        #[cfg(not(all(windows, not(debug_assertions), not(feature = "service-lab"))))]
+        {
+            let _ = last_alive;
+            self
+        }
     }
 
     fn permits(self, queue: Option<bool>) -> bool {
@@ -113,7 +186,7 @@ impl Window {
     }
 
     #[cfg(any(test, not(feature = "service-lab")))]
-    fn permits_at(self, sample: Sample, queue: Option<bool>) -> bool {
+    fn progress(self, sample: Sample) -> Option<(u64, u64)> {
         let start = self.start;
         let elapsed = sample
             .monotonic
@@ -128,10 +201,18 @@ impl Window {
             || self.last_alive.is_some_and(|last| last > start.utc)
             || !agrees(sample.utc.checked_sub(start.utc))
             || !agrees(sample.uptime.checked_sub(start.uptime))
-            || skew.min(86400 - skew) > 2
         {
-            return false;
+            return None;
         }
+        Some((elapsed, skew.min(86400 - skew)))
+    }
+
+    #[cfg(any(test, not(feature = "service-lab")))]
+    fn permits_at(self, sample: Sample, queue: Option<bool>) -> bool {
+        let start = self.start;
+        let Some((elapsed, 0..=2)) = self.progress(sample) else {
+            return false;
+        };
         let minute = (sample.local / 60) as u16;
         let age = self.startup_age().unwrap_or_default();
         let missed = crate::service_update::missed(
@@ -349,6 +430,97 @@ mod tests {
         assert!(!gate.permits(None));
         gate.clocks = || (1020, 0, 86445);
         assert!(!gate.permits(Some(true)));
+    }
+
+    fn shift(start: Sample, seconds: u64, offset: i64) -> Sample {
+        Sample {
+            utc: start.utc + seconds,
+            uptime: start.uptime + seconds,
+            monotonic: start.monotonic + Duration::from_secs(seconds),
+            local: (start.local as i64 + seconds as i64 + offset).rem_euclid(86400) as u64,
+        }
+    }
+
+    #[test]
+    fn service_overnight_resume_refreshes_before_the_first_heartbeat_only() {
+        let mut gate = Window::open(|| (1380, 0, 86400), None);
+        gate.start.utc = 1_800_000_000;
+        let wake = shift(gate.start, 18 * 3600, 0);
+        let next = Window {
+            start: wake,
+            last_alive: Some(gate.start.utc),
+            sleep_wake: Some((64770, 45)),
+            ..gate
+        };
+        let resume = gate.advance(next, |_, _| false);
+        let mut immediate = next;
+        immediate.sleep_wake = Some((64770, 0));
+        let ready = shift(wake, 600, 0);
+        assert!(!resume.permits_at(shift(wake, 599, 0), Some(true)));
+        assert!(resume.permits_at(ready, Some(true)));
+        assert!(gate
+            .advance(immediate, |_, _| false)
+            .permits_at(ready, Some(true)));
+        assert!(resume.permits_at(shift(wake, 19800, 0), Some(true)));
+        assert!(!resume.permits_at(ready, Some(false)));
+        let repeated = Window {
+            start: shift(wake, 300, 0),
+            last_alive: Some(wake.utc),
+            sleep_wake: Some((65070, 345)),
+            ..next
+        };
+        assert!(resume
+            .advance(repeated, |_, _| false)
+            .permits_at(ready, Some(true)));
+        for proof in [None, Some((400, 45)), Some((64770, 22000))] {
+            let other = gate.advance(
+                Window {
+                    sleep_wake: proof,
+                    ..next
+                },
+                |_, _| false,
+            );
+            assert!(!other.permits_at(ready, Some(true)));
+        }
+    }
+
+    #[test]
+    fn service_recovers_mornings_only_for_verified_offset_changes() {
+        let gate = Window::open(|| (60, 0, 86400), None);
+        for offset in [-3600, 3600] {
+            let start = shift(gate.start, 4 * 3600, offset);
+            let next = Window {
+                start,
+                last_alive: Some(start.utc - 300),
+                ..gate
+            };
+            let ready = shift(start, 600, 0);
+            let refreshed = gate.advance(next, |_, _| true);
+            assert!(refreshed.permits_at(ready, Some(true)));
+            assert!(!refreshed.permits_at(shift(start, 599, 0), Some(true)));
+            assert!(!gate
+                .advance(next, |_, _| false)
+                .permits_at(ready, Some(true)));
+            for wrong in [
+                Sample {
+                    utc: start.utc + 60,
+                    ..start
+                },
+                Sample {
+                    uptime: start.uptime - 60,
+                    ..start
+                },
+            ] {
+                let gate = gate.advance(
+                    Window {
+                        start: wrong,
+                        ..next
+                    },
+                    |_, _| true,
+                );
+                assert!(!gate.permits_at(shift(wrong, 600, 0), Some(true)));
+            }
+        }
     }
 
     #[test]

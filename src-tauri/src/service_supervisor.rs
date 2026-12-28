@@ -296,7 +296,7 @@ pub(crate) fn run(
     running()?;
     let mut installed = installed.map(Arc::new);
     // Snapshot before the first poll overwrites the previous boot's record.
-    let window = Window::open(
+    let mut window = Window::open(
         platform.clocks,
         installed
             .as_ref()
@@ -368,6 +368,8 @@ pub(crate) fn run(
 
         if pending.is_none() && Instant::now() >= next {
             if let Some(install) = installed.clone() {
+                // Read the pre-sleep heartbeat before poll records this wake.
+                window = window.before_poll(install.store().ok().and_then(|s| s.state.last_alive));
                 let station = platform.station;
                 let queues = platform.queues;
                 pending = thread::Builder::new()
