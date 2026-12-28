@@ -31,6 +31,8 @@ jobs:
           LAB_ENVIRONMENT: ${{ runner.environment }}
         run: |
           . ./candidate/ops/msi/preflight.ps1
+          # Prove Windows sharing against inert, append-open fixtures before building.
+          ./candidate/tests/service-upgrade.ps1
           ./candidate/ops/msi/lab.ps1 -BusyOnly
 
   # Use the caller's exact commit, with disposable keys on a separate VM.

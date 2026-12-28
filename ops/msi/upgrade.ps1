@@ -138,11 +138,76 @@ function Wait-PairedHeartbeat($SupervisorId, $Worker) {
     throw "No fresh paired heartbeat: $status"
 }
 
+# The hosted Windows fixture uses NTFS. Compare volume and file index
+# while both handles are live so a rename on the last read is visible.
+function Assert-LedgerBinding($Stream, [string]$Path) {
+    $current = [IO.File]::Open($Path, 'Open', 'Read', [IO.FileShare]'ReadWrite,Delete')
+    try {
+        if ($IsWindows) {
+            if (!('LabLedgerIdentity' -as [type])) {
+                Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class LabLedgerIdentity {
+    [StructLayout(LayoutKind.Sequential)]
+    struct Info {
+        public uint Attributes, CreatedLo, CreatedHi, AccessLo, AccessHi,
+                    WrittenLo, WrittenHi, Volume, SizeHi, SizeLo, Links, IndexHi, IndexLo;
+    }
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool GetFileInformationByHandle(SafeFileHandle handle, out Info info);
+    public static bool Same(SafeFileHandle first, SafeFileHandle current) {
+        Info a, b;
+        if (!GetFileInformationByHandle(first, out a) || !GetFileInformationByHandle(current, out b))
+            throw new IOException("Cannot verify ledger handles");
+        return a.Links == 1 && b.Links == 1 && a.Volume == b.Volume &&
+               a.IndexHi == b.IndexHi && a.IndexLo == b.IndexLo;
+    }
+}
+'@ -ErrorAction Stop
+            }
+            if (![LabLedgerIdentity]::Same($Stream.SafeFileHandle, $current.SafeFileHandle)) {
+                throw 'Ledger replaced during upgrade snapshot'
+            }
+        } elseif ([IO.File]::GetLastWriteTimeUtc($Stream.SafeFileHandle) -ne
+                  [IO.File]::GetLastWriteTimeUtc($current.SafeFileHandle)) {
+            # Timestamp stand-in for portable fixtures only. The lab refuses non-Windows hosts.
+            throw 'Portable ledger fixture changed'
+        }
+    } finally { $current.Dispose() }
+}
+
+# Get-FileHash by path uses File.OpenRead, incompatible with the live
+# append handle. Share writes and replacements, never write to the ledger.
+function Get-LiveLedgerHash([string]$Path) {
+    # Compaction may replace the path without changing the open stream.
+    # Require two stable reads from separately opened handles, not retries.
+    $first = $null
+    foreach ($pass in 1,2) {
+        $stream = [IO.File]::Open($Path, 'Open', 'Read', [IO.FileShare]'ReadWrite,Delete')
+        try {
+            $length = $stream.Length
+            $hash = (Get-FileHash -InputStream $stream -Algorithm SHA256 -ErrorAction Stop).Hash
+            Assert-LedgerBinding $stream $Path
+            if ($stream.Position -ne $length -or $stream.Length -ne $length -or $hash -notmatch '^[A-F0-9]{64}$') {
+                throw 'Unstable ledger during upgrade snapshot'
+            }
+            if ($pass -eq 1) { $first = $hash }
+            elseif ($first -cne $hash) { throw 'Ledger changed between upgrade reads' }
+        } finally { $stream.Dispose() }
+    }
+    return $first
+}
+
 function Get-UpgradeSnapshot {
     $files = foreach ($name in 'local-print-intents.jsonl','print-jobs.jsonl') {
         $path = Join-Path $data $name
-        if (Test-Path -LiteralPath $path) {
-            $name + ':' + (Get-FileHash -LiteralPath $path).Hash + ':' + (Get-Acl -LiteralPath $path).Sddl
+        if (Test-Path -LiteralPath $path -ErrorAction Stop) {
+            $name + ':' + (Get-LiveLedgerHash $path) + ':' + (Get-Acl -LiteralPath $path).Sddl
+        } elseif ($name -eq 'local-print-intents.jsonl') {
+            throw 'Healthy service is missing its local ledger'
         }
     }
     $updateId = (Get-Item $checkpoint).GetValue('UpdateDirectory')

@@ -55,6 +55,93 @@ foreach ($field in $baseline.Keys) {
     $changed[$field]='changed'
     Reject { Assert-UpgradeSnapshot $baseline $changed }
 }
+# Use real streams and the real snapshot; only supply inert registration
+# and permissions. Unix does not enforce the Windows sharing contract.
+function Test-LiveLedgers {
+    $data = Join-Path ([IO.Path]::GetTempPath()) ("live ledger " + [guid]::NewGuid())
+    $updates = Join-Path $data 'updates'
+    $checkpoint = 'fixture'
+    $exe = $config = Join-Path $data 'fixture'
+    $check = @{ stream=$null; during=$false; replace=0 }
+    function Previous { 'owner' }
+    function AclSnapshot { 'unchanged' }
+    function Get-Acl($LiteralPath) { @{ Sddl='original' } }
+    function Get-Item($Path) {
+        if ($Path -ne $checkpoint) { throw 'Unexpected registration' }
+        [pscustomobject]@{} | Add-Member ScriptMethod GetValue { param($key) $key } -PassThru
+    }
+    function Get-FileHash($LiteralPath, $InputStream, $Algorithm='SHA256') {
+        if ($null -eq $InputStream) {
+            if (!$IsWindows -and $LiteralPath -like '*.jsonl') { throw 'Path hash conflicts with the open writer (simulated)' }
+            return Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $LiteralPath
+        }
+        if ($InputStream.CanWrite) { throw 'Reader acquired write access' }
+        if ($InputStream.Name -ne $check.target) {
+            return Microsoft.PowerShell.Utility\Get-FileHash -InputStream $InputStream -Algorithm $Algorithm
+        }
+        $check.stream = $InputStream
+        $result = Microsoft.PowerShell.Utility\Get-FileHash -InputStream $InputStream -Algorithm $Algorithm
+        if ($check.during) { $writer.WriteByte(98); $writer.Flush() }
+        if ($check.replace -gt 0 -and (--$check.replace) -eq 0) {
+            [IO.File]::WriteAllText("$path.new", $check.content)
+            [IO.File]::SetLastWriteTimeUtc("$path.new", $check.stamp)
+            [IO.File]::Move($path, "$path.$($check.content)")
+            [IO.File]::Move("$path.new", $path)
+        }
+        return $result
+    }
+    [void][IO.Directory]::CreateDirectory($updates)
+    [IO.File]::WriteAllText($exe, 'fixture')
+    try {
+        Reject { Get-UpgradeSnapshot }
+        foreach ($name in 'local-print-intents.jsonl','print-jobs.jsonl') {
+            if ($name -eq 'print-jobs.jsonl') {
+                [IO.File]::WriteAllText((Join-Path $data 'local-print-intents.jsonl'), 'stable')
+            }
+            $path = Join-Path $data $name
+            $check.target = $path
+            $writer = [IO.File]::Open($path,'CreateNew','ReadWrite',[IO.FileShare]'ReadWrite,Delete')
+            try {
+                if ($IsWindows) {
+                    try {
+                        $legacy = [IO.File]::OpenRead($path)
+                        $legacy.Dispose()
+                        throw 'Expected Windows sharing violation'
+                    } catch [IO.IOException] {
+                        if (($_.Exception.GetBaseException().HResult -band 65535) -ne 32) { throw }
+                    }
+                }
+                $before = Get-UpgradeSnapshot
+                $empty = 'E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855'
+                if (($before.files -split '\|')[-1] -cne ($name + ':' + $empty + ':original') -or $check.stream.CanRead) {
+                    throw 'Empty ledger evidence missing or reader not closed'
+                }
+                $writer.WriteByte(97)
+                $writer.Flush()
+                $after = Get-UpgradeSnapshot
+                Reject { Assert-UpgradeSnapshot $before $after }
+                Assert-UpgradeSnapshot $after (Get-UpgradeSnapshot)
+                $check.during = $true
+                Reject { Get-UpgradeSnapshot }
+                if ($check.stream.CanRead -or $writer.Length -ne 2) { throw 'Unstable reader or writer' }
+                $check.during = $false
+                foreach ($pass in 1,2) {
+                    $check.content = if ($pass -eq 1) { 'cd' } else { 'ef' }
+                    $check.stamp = [datetime]::UtcNow.AddDays(-$pass)
+                    $check.replace = $pass
+                    Reject { Get-UpgradeSnapshot }
+                    if ($check.replace -or $check.stream.CanRead -or [IO.File]::ReadAllText($path) -cne $check.content) {
+                        throw 'Replacement was blocked or not exercised'
+                    }
+                }
+            } finally { $writer.Dispose() }
+            [IO.File]::Delete($path)
+        }
+        Write-Host "Live ledger snapshots passed; Windows sharing control=$IsWindows"
+    } finally { [IO.Directory]::Delete($data, $true) }
+}
+Test-LiveLedgers
+
 # Exercise the real record reader against inert files. No SCM or process access.
 function Test-PairedHeartbeat {
     $updates = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))

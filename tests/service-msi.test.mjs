@@ -150,6 +150,10 @@ test('upgrade proof rejects unrelated MSI failures, early aborts and changed own
     cwd: new URL('../', import.meta.url), encoding: 'utf8', timeout: 10000,
   });
   assert.equal(probe.status, 0, probe.stderr + probe.stdout);
+  assert.ok(probe.stdout.includes('Live ledger snapshots passed; Windows sharing control=' +
+    (process.platform === 'win32' ? 'True' : 'False')));
+  const workflow = readContract('.github/workflows/service-msi.yml');
+  assert.match(workflow, /\.\/candidate\/tests\/service-upgrade\.ps1[\s\S]*?\.\/candidate\/ops\/msi\/lab\.ps1 -BusyOnly/);
   assert.match(probe.stdout, /upgrade probes passed/);
 });
 

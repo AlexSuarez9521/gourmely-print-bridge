@@ -25,7 +25,24 @@ separately from an invalid or unreadable record. This is a local write
 before any network request, not evidence of a successful download.
 With network egress blocked, live upgrade snapshots still compare
 directory identity, permissions and stable state; only the heartbeat
-timestamp may change. The lab runs the fresh upgrade first and parks both fresh directories
+timestamp may change. The engine keeps an append handle on the local
+ledger. The path form of [Get-FileHash](https://github.com/PowerShell/PowerShell/blob/master/src/Microsoft.PowerShell.Commands.Utility/commands/utility/GetHash.cs)
+opens it with read sharing only, which conflicts with a running writer on
+[Windows](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew).
+Instead the lab hashes each ledger twice through separate read-only
+streams that permit writes and replacement. A changing length, different
+digest or failed read fails the snapshot. Each read ends by comparing
+the [volume and file index](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfileinformationbyhandle)
+on the open stream and a fresh handle to its path on NTFS. The portable
+fixture uses distinct timestamps, not native Windows file IDs. The local
+ledger must exist after a healthy start; the relay ledger can be absent
+before the first relay claim. These are observations, not an atomic
+snapshot of all files. The lab still compares SHA-256 digests and
+permissions across rollback and upgrade. The first job runs
+the Windows sharing control on temporary files before the long builds;
+its mocked service checks do not prove an actual MSI rollback.
+
+The lab runs the fresh upgrade first and parks both fresh directories
 before installing the paired fixture. Only the final trial creates held jobs. A [separate worker in the same run](../update-lab.md) tests signed
 offers and fallback with disposable keys. It cannot supply MSI binaries.
 
