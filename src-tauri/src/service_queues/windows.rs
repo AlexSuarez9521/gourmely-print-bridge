@@ -51,7 +51,7 @@ pub(crate) fn ready() -> Option<bool> {
 
 // Level 4 reads the installed names from the registry rather than opening
 // network printers. Only an exact, recent service destination gets an RPC.
-fn read_jobs(root: &Path) -> Option<Vec<Job>> {
+fn installed_names() -> Option<Vec<String>> {
     let mut storage = vec![0usize; (1024 * 1024) / size_of::<usize>()];
     let bytes = std::mem::size_of_val(&storage[..]);
     let (mut written, mut count) = (0, 0);
@@ -71,30 +71,48 @@ fn read_jobs(root: &Path) -> Option<Vec<Job>> {
     {
         return None;
     }
-    let used = written as usize;
+    queue_names(&storage, written as usize, count)
+}
+
+fn queue_names(storage: &[usize], used: usize, count: u32) -> Option<Vec<String>> {
+    let start = storage.as_ptr().cast::<u8>();
+    let bytes = std::mem::size_of_val(storage);
     let rows = (count as usize).checked_mul(size_of::<PRINTER_INFO_4W>())?;
     if used > bytes || rows > used {
         return None;
     }
-    let mut jobs = Vec::new();
-    let at = SystemTime::now();
+    let mut names = Vec::new();
     for i in 0..count as usize {
         // SAFETY: each fixed-size record fits within rows. Never dereference
         // an API-returned string pointer before checking bounds and alignment.
         let p = unsafe { start.cast::<PRINTER_INFO_4W>().add(i).read().pPrinterName };
         let offset = (p as usize).checked_sub(start as usize)?;
-        if offset < rows || offset >= used || offset % 2 != 0 {
+        // A spooler can pack strings backwards from the end of the
+        // supplied allocation. pcbNeeded bounds the rows, not this offset.
+        if offset < rows || offset >= bytes || offset % 2 != 0 {
             return None;
         }
         // SAFETY: bounded view of the initialized trailing UTF-16 data.
         let wide = unsafe {
-            std::slice::from_raw_parts(start.add(offset).cast::<u16>(), (used - offset) / 2)
+            std::slice::from_raw_parts(start.add(offset).cast::<u16>(), (bytes - offset) / 2)
         };
         let n = wide.iter().position(|&ch| ch == 0)?;
-        let name = String::from_utf16(&wide[..n]).ok()?;
+        if n == 0 {
+            return None;
+        }
+        names.push(String::from_utf16(&wide[..n]).ok()?);
+    }
+    Some(names)
+}
+
+fn read_jobs(root: &Path) -> Option<Vec<Job>> {
+    let mut jobs = Vec::new();
+    let at = SystemTime::now();
+    for name in installed_names()? {
         if !recent(root, &name, at)? {
             continue;
         }
+        let wide: Vec<_> = name.encode_utf16().chain([0]).collect();
         let mut printer = PRINTER_HANDLE::default();
         // SAFETY: name is NUL terminated, use default print access, no document.
         if unsafe { OpenPrinterW(wide.as_ptr(), &mut printer, null()) } == 0 {
@@ -149,6 +167,7 @@ fn append(printer: PRINTER_HANDLE, queue: [u8; 32], jobs: &mut Vec<Job>) -> Opti
             submitted,
             pages: row.PagesPrinted,
             activity: active_phase(row.Status),
+            paused: row.Status & JOB_STATUS_PAUSED != 0,
         });
     }
     Some(())
@@ -208,4 +227,48 @@ fn report(overdue: bool) -> bool {
         DeregisterEventSource(source);
         ok != 0
     }
+}
+
+#[test]
+fn printer_name_at_allocation_end_still_needs_a_terminator() {
+    let mut storage = [0usize; 256];
+    let end = storage
+        .as_mut_ptr()
+        .wrapping_add(storage.len())
+        .cast::<u16>();
+    let row = storage.as_mut_ptr().cast::<PRINTER_INFO_4W>();
+    // SAFETY: the first record and the final two UTF-16 units are
+    // disjoint and fit within this aligned, zero-filled allocation.
+    unsafe {
+        (*row).pPrinterName = end.sub(2);
+        end.sub(2).write(b'A' as u16);
+    }
+    let used = size_of::<PRINTER_INFO_4W>() + 4;
+    assert_eq!(queue_names(&storage, used, 1).unwrap(), ["A"]);
+    // SAFETY: overwrite only the final unit, leaving no terminator.
+    unsafe { end.sub(1).write(b'B' as u16) };
+    assert!(queue_names(&storage, used, 1).is_none());
+    assert!(queue_names(&storage, used, 2).is_none());
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "hosted Windows only with installed, unmarked M649-Access-Lab"]
+fn hosted_oversized_inventory_with_unmarked_printer() {
+    assert_eq!(
+        std::env::var("GOURMELYPRINT_HOSTED_PRINTER_TEST").as_deref(),
+        Ok("1")
+    );
+    assert_eq!(
+        std::env::var("RUNNER_ENVIRONMENT").as_deref(),
+        Ok("github-hosted")
+    );
+    let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir(&dir).unwrap();
+    assert!(installed_names()
+        .unwrap()
+        .iter()
+        .any(|name| name == "M649-Access-Lab"));
+    assert!(read_jobs(&dir).unwrap().is_empty());
+    fs::remove_dir(dir).unwrap();
 }

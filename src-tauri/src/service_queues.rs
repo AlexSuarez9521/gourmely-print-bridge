@@ -62,12 +62,13 @@ struct Job {
     submitted: u64,
     pages: u32,
     activity: u32,
+    paused: bool,
 }
 #[derive(Default)]
 struct Watch {
     // The deadline is monotonic once observed. A reused ID, new queue,
     // different submission or progress must not inherit an exemption.
-    deadlines: HashMap<Job, Instant>,
+    deadlines: HashMap<([u8; 32], u32, u64), (Job, Instant)>,
     reported: Option<bool>,
 }
 
@@ -82,13 +83,17 @@ impl Watch {
         let jobs = jobs?;
         let mut current = HashMap::new();
         let mut overdue = true;
+        let mut changed = false;
         for job in jobs {
-            let deadline = if let Some(old) = self.deadlines.get(&job) {
+            let key = (job.queue, job.id, job.submitted);
+            let previous = self.deadlines.get(&key);
+            let deadline = if let Some((_, old)) = previous.filter(|(prior, _)| prior == &job) {
                 *old
             } else {
-                // A resumed job may spend minutes on its first page. Never
-                // credit its submission age to a newly observed active phase.
-                let age = if job.submitted == 0 || job.activity != 0 {
+                changed = true;
+                // Only the first sight of an inactive job earns age credit.
+                // Resuming to queued (no PRINTING bit yet) is also progress.
+                let age = if previous.is_some() || job.submitted == 0 || job.activity != 0 {
                     0
                 } else {
                     utc.saturating_sub(job.submitted)
@@ -97,12 +102,12 @@ impl Watch {
                     HOLD.saturating_sub(age).max(OBSERVE),
                 ))?
             };
-            if job.id == 0 || current.insert(job, deadline).is_some() {
+            if job.id == 0 || current.insert(key, (job, deadline)).is_some() {
                 return None;
             }
             overdue &= now >= deadline;
         }
-        if current.keys().any(|job| !self.deadlines.contains_key(job)) || current.is_empty() {
+        if changed || current.is_empty() {
             self.reported = None;
         }
         self.deadlines = current;
@@ -131,6 +136,7 @@ mod tests {
         submitted: NOW,
         pages: 0,
         activity: 0,
+        paused: false,
     };
 
     #[test]
@@ -246,6 +252,34 @@ mod tests {
         assert_eq!(poll(120 + HOUR - 1, 16), Some(false));
         // Even a driver frozen in PRINTING must not veto updates forever.
         assert_eq!(poll(120 + HOUR, 16), Some(true));
+    }
+
+    #[test]
+    fn resumed_but_still_queued_cannot_inherit_an_expired_hold() {
+        let mut watch = Watch::default();
+        let start = Instant::now();
+        for (secs, paused, expected) in [
+            (0, true, false),
+            (60, true, true),
+            (120, false, false),
+            (120 + HOUR - 1, false, false),
+            (120 + HOUR, false, true),
+        ] {
+            let job = Job {
+                paused,
+                submitted: NOW - 2 * HOUR,
+                ..JOB
+            };
+            assert_eq!(
+                watch.ready(
+                    Some(vec![job]),
+                    NOW + secs,
+                    start + Duration::from_secs(secs),
+                    |_| true
+                ),
+                Some(expected)
+            );
+        }
     }
 
     #[test]
