@@ -161,10 +161,23 @@ public sealed class TrialChannel : IDisposable {
                                                             false, WebSocket.CreateClientBuffer(8192, 8192))) {
             socket.SendAsync(new ArraySegment<byte>(Encoding.UTF8.GetBytes(body)), WebSocketMessageType.Text,
                 true, timeout.Token).GetAwaiter().GetResult();
-            var reply = new byte[8192];
-            var frame = socket.ReceiveAsync(new ArraySegment<byte>(reply), timeout.Token).GetAwaiter().GetResult();
-            if (!frame.EndOfMessage || frame.MessageType != WebSocketMessageType.Text) throw new InvalidDataException();
-            return ReadAck(Encoding.UTF8.GetString(reply, 0, frame.Count), id, Intent(number, trial));
+            return ReceiveAck(socket, timeout.Token, id, Intent(number, trial));
+        }
+    }
+    public static bool ReceiveAck(WebSocket socket, CancellationToken token, string id, string intent) {
+        const int limit = 8192;
+        // One extra byte permits a final empty continuation at the limit.
+        var reply = new byte[limit + 1];
+        int used = 0;
+        while (true) {
+            token.ThrowIfCancellationRequested();
+            var remaining = new ArraySegment<byte>(reply, used, reply.Length - used);
+            var frame = socket.ReceiveAsync(remaining, token).GetAwaiter().GetResult();
+            used += frame.Count;
+            if (frame.MessageType != WebSocketMessageType.Text || used > limit)
+                throw new InvalidDataException();
+            if (frame.EndOfMessage)
+                return ReadAck(new UTF8Encoding(false, true).GetString(reply, 0, used), id, intent);
         }
     }
     public object Exchange(string route, int number, Guid trial) {

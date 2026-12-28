@@ -82,6 +82,24 @@ foreach ($n in 1,2) {
 }
 $ack = '{"id":"nonce","ok":true,"jobId":0,"printIntentId":"intent"}'
 Check ([TrialChannel]::ReadAck($ack,'nonce','intent'))
+# Server-to-client frames on a memory stream. No listener or send call.
+function Receive([byte[]]$Frames) {
+    $stream=[IO.MemoryStream]::new($Frames)
+    $socket=[Net.WebSockets.WebSocket]::CreateFromStream($stream,$false,'test-ack',[TimeSpan]::Zero)
+    $timeout=[Threading.CancellationTokenSource]::new(1500)
+    try { [TrialChannel]::ReceiveAck($socket,$timeout.Token,'nonce','intent') }
+    finally { $socket.Dispose(); $stream.Dispose(); $timeout.Dispose() }
+}
+$bytes=[Text.Encoding]::UTF8.GetBytes($ack)
+Check (Receive (@(129,$bytes.Length) + $bytes))
+$first=@(1,4) + $bytes[0..3]
+$rest=$bytes[4..($bytes.Length-1)]
+Check (Receive ($first + @(128,$rest.Length) + $rest))
+Reject { Receive ($first + @(128,1,32)) }
+Reject { Receive (@(130,$bytes.Length) + $bytes) }
+Reject { Receive ($first + @(136,0)) }
+# Valid JSON with trailing padding beyond the aggregate limit.
+Reject { Receive (@(1,$bytes.Length) + $bytes + @(128,126,32,0) + (@(32)*8192)) }
 foreach ($bad in @($ack.Replace(':0',':1'),$ack.Replace(':0',':"0"'),$ack.Replace('nonce','other'),$ack.Replace('intent','other'))) {
     Reject { [TrialChannel]::ReadAck($bad,'nonce','intent') }
 }
