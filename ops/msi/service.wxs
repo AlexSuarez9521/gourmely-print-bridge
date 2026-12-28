@@ -17,6 +17,10 @@
       <RegistrySearch Id="RegisteredAccount" Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\GourmelyPrint"
                       Name="ObjectName" Type="raw" Win64="yes" />
     </Property>
+    <!-- Searches require public properties. Clear any caller's claim via
+         an undefined private property. Like AppSearch, do this only in the
+         first sequence, so a real UI search survives into execution. -->
+    <SetProperty Id="SERVICEPRODUCT" Value="[EmptyServiceClaim]" Before="AppSearch" Sequence="first" />
     <Property Id="SERVICEPRODUCT" Secure="yes">
       <RegistrySearch Id="RegisteredProduct" Root="HKLM" Key="SOFTWARE\GourmelyPrint\Installer"
                       Name="ServiceProduct" Type="raw" Win64="yes" />
@@ -27,8 +31,9 @@
                  Value="&quot;[ProgramFiles64Folder]GourmelyPrint Bridge\print-bridge.exe&quot; --service" />
     <SetProperty Id="ExpandableImage" Before="LaunchConditions" Sequence="both"
                  Value="#%&quot;[ProgramFiles64Folder]GourmelyPrint Bridge\print-bridge.exe&quot; --service" />
-    <Condition Message="No se pudo comprobar a quién pertenece el servicio GourmelyPrint.">
-      Installed OR (NOT EXISTINGSERVICE AND NOT SERVICEACCOUNT AND NOT SERVICEPRODUCT) OR
+    <Condition Message="No se pudo comprobar a quién pertenece el servicio GourmelyPrint.">Installed OR EXISTINGSERVICE OR (NOT SERVICEACCOUNT AND NOT SERVICEPRODUCT)</Condition>
+    <Condition Message="Ya existe el servicio GourmelyPrint.">
+      Installed OR NOT EXISTINGSERVICE OR
       (SERVICEPRODUCT AND WIX_UPGRADE_DETECTED AND SERVICEPRODUCT = WIX_UPGRADE_DETECTED AND
        SERVICEACCOUNT ~= "NT SERVICE\GourmelyPrint" AND EXISTINGSERVICE AND
        (EXISTINGSERVICE ~= ExpectedImage OR EXISTINGSERVICE ~= ExpandableImage))

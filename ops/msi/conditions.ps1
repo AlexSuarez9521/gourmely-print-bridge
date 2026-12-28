@@ -16,8 +16,8 @@ try {
         $text = $row.StringData(1)
         if ($text -cmatch '\bSERVICEPRODUCT\b') { $text }
     })
-    if ($guards.Count -ne 1) { throw 'Missing or ambiguous service guard' }
-    $condition = $guards[0]
+    if ($guards.Count -ne 2) { throw 'Missing or ambiguous service guard' }
+    $condition = '(' + ($guards -join ') AND (') + ')'
     $view.Close()
     [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
     $view = $database.OpenView('SELECT `Action`, `Sequence` FROM `InstallExecuteSequence`')
@@ -25,6 +25,9 @@ try {
     $sequence = @{}
     while ($row = $view.Fetch()) { $sequence[$row.StringData(1)] = $row.IntegerData(2) }
     $view.Close()
+    if ($sequence['SetSERVICEPRODUCT'] -le 0 -or $sequence['SetSERVICEPRODUCT'] -ge $sequence['AppSearch']) {
+        throw 'Caller claim not cleared before the registry search'
+    }
     foreach ($action in 'FindRelatedProducts','AppSearch','SetExpectedImage','SetExpandableImage') {
         if ($sequence[$action] -le 0 -or $sequence[$action] -ge $sequence['LaunchConditions']) {
             throw "Invalid launch sequence for $action"

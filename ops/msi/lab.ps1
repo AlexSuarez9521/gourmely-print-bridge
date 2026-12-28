@@ -44,6 +44,9 @@ function Assert-Absent {
 function Transaction($package, [switch]$Remove, [switch]$Busy, [switch]$InjectFailure) {
     if ($InjectFailure -and ($package -ne 'next' -or $Busy -or $Remove)) { throw 'Wrong fault target' }
     $fault = if ($InjectFailure) { ' WIXFAILWHENDEFERRED=1' } else { '' }
+    # In the inert run there is no registry marker. If this property
+    # survives, LaunchConditions fails before the expected busy action.
+    if ($BusyOnly -and $Busy) { $fault += ' SERVICEPRODUCT={67D869C7-8866-4C3E-9FA5-21A001F364B8}' }
     $verb = if ($Remove) { '/x' } else { '/i' }
     $file = Join-Path $packages "$package.msi"
     $log = Join-Path $env:RUNNER_TEMP "$([guid]::NewGuid()).log"

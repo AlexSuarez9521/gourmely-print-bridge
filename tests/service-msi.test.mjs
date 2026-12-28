@@ -137,3 +137,9 @@ test('use Windows Installer itself on the linked guard without installing a fore
   assert.match(probe, /foreign-account[\s\S]*foreign-image[\s\S]*wrong-product/);
   assert.match(readContract('ops/msi/preflight.ps1'), /conditions\.ps1/);
 });
+
+test('the disposable interlock must still run when a caller supplies a false service owner', () => {
+  const harness = readContract('ops/msi/lab.ps1');
+  assert.match(harness, /if \(\$BusyOnly -and \$Busy\)[\s\S]{0,90}SERVICEPRODUCT=\{[a-f0-9-]{36}\}/i);
+  assert.match(readContract('ops/msi/conditions.ps1'), /SetSERVICEPRODUCT[\s\S]+AppSearch/);
+});

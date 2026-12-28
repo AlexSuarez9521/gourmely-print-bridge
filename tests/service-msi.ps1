@@ -23,12 +23,18 @@ $owner = $searches | Where-Object Id -ceq 'SERVICEPRODUCT'
 $account = $searches | Where-Object Id -ceq 'SERVICEACCOUNT'
 Check ($account.RegistrySearch.Name -ceq 'ObjectName' -and $account.RegistrySearch.Key -ceq $guard.RegistrySearch.Key)
 Check ($owner.RegistrySearch.Name -ceq 'ServiceProduct' -and $owner.RegistrySearch.Key -ceq 'SOFTWARE\GourmelyPrint\Installer')
-$expected='Installed OR (NOT EXISTINGSERVICE AND NOT SERVICEACCOUNT AND NOT SERVICEPRODUCT) OR ' +
+# Never treat an incoming public property as evidence from AppSearch.
+$clear = $product.SetProperty | Where-Object Id -ceq SERVICEPRODUCT
+Check ($clear.Sequence -ceq 'first' -and $clear.Before -ceq 'AppSearch' -and $clear.Value -ceq '[EmptyServiceClaim]')
+Check (!$product.SelectNodes("//*[@Id='EmptyServiceClaim']").Count)
+$expected='Installed OR NOT EXISTINGSERVICE OR ' +
     '(SERVICEPRODUCT AND WIX_UPGRADE_DETECTED AND SERVICEPRODUCT = WIX_UPGRADE_DETECTED AND ' +
     'SERVICEACCOUNT ~= "NT SERVICE\GourmelyPrint" AND EXISTINGSERVICE AND ' +
     '(EXISTINGSERVICE ~= ExpectedImage OR EXISTINGSERVICE ~= ExpandableImage))'
-Check (@($product.Condition | Where-Object { ($_.InnerText.Trim() -replace '\s+',' ') -ceq $expected }).Count -eq 1)
-foreach ($set in $product.SetProperty) {
+$collision = @($product.Condition | Where-Object { ($_.InnerText.Trim() -replace '\s+',' ') -ceq $expected })
+Check ($collision.Count -eq 1 -and $collision[0].Message -ceq 'Ya existe el servicio GourmelyPrint.')
+Check (@($product.Condition | Where-Object InnerText -ceq 'Installed OR EXISTINGSERVICE OR (NOT SERVICEACCOUNT AND NOT SERVICEPRODUCT)').Count -eq 1)
+foreach ($set in $product.SetProperty | Where-Object Id -cne SERVICEPRODUCT) {
     Check ($set.Before -ceq 'LaunchConditions' -and $set.Sequence -ceq 'both')
 }
 Check (($product.SetProperty | Where-Object Id -ceq 'ExpectedImage').Value -ceq '"[ProgramFiles64Folder]GourmelyPrint Bridge\print-bridge.exe" --service')
