@@ -14,6 +14,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[features]
+service-lab = []
+
 [dependencies]
 # Tauri core
 # `tray-icon` enables the system-tray API surface that we use for the
@@ -42,6 +45,8 @@ uuid = { version = "1", features = ["v4"] }
 base64 = "0.22"
 # Collision-resistant identity for local print-intent deduplication.
 sha2 = "=0.10.9"
+minisign-verify = "=0.2.5"
+semver = "1"
 # CSPRNG for the local WSS secret. Explicit dependency rather than borrowing
 # `uuid`'s: this value is a bearer credential and the source of its entropy
 # should be visible in the manifest.
@@ -116,7 +121,7 @@ tauri-plugin-single-instance = "2"
 [target.'cfg(windows)'.dependencies]
 # NTFS ACLs and the active console/RDP user are Windows-only. This version is
 # already in Cargo.lock through Tauri; a direct edge enables our own imports.
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_System_Services", "Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_System_Com", "Win32_System_SystemServices", "Win32_System_Registry", "Win32_Graphics_Printing", "Win32_Graphics_Gdi"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_System_Services", "Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_System_Com", "Win32_System_SystemServices", "Win32_System_Registry", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_Graphics_Printing", "Win32_Graphics_Gdi"] }
 
 winreg = "=0.55.0"
 

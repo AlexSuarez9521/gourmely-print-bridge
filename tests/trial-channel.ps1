@@ -10,25 +10,34 @@ function Reject($code) {
 }
 # All system boundaries are replaced before sourcing. Never construct a real channel.
 $path = 'C:\Program Files\GourmelyPrint Bridge\print-bridge.exe'
-$svc = [pscustomobject]@{ProcessId=99; State='Running'; StartName='NT SERVICE\GourmelyPrint'; PathName=('"'+$path+'" --service')}
-$proc = [pscustomobject]@{ProcessId=99; ExecutablePath=$path; SessionId=0}
+$svc = [pscustomobject]@{ProcessId=98; State='Running'; StartName='NT SERVICE\GourmelyPrint'; PathName=('"'+$path+'" --service')}
+$supervisor = [pscustomobject]@{ProcessId=98; ExecutablePath=$path; SessionId=0; CommandLine=('"'+$path+'" --service')}
+$proc = [pscustomobject]@{ProcessId=99; ParentProcessId=98; ExecutablePath=$path; SessionId=0; CommandLine=('"'+$path+'" --engine')}
+$duplicate = $false; $otherUser = 0; $swap = $false
 $computer = [pscustomobject]@{UserName=$null}
 $boot = [datetime]::UtcNow.AddMinutes(-2)
 $owner = 99; $peer = 99; $address = '127.0.0.1'; $requests = 0
 function Get-CimInstance($ClassName, $Filter, $ErrorAction) {
     switch ($ClassName) {
         Win32_Service { $svc }
-        Win32_Process { $proc }
+        Win32_Process {
+            if ($Filter -notmatch 'print-bridge.exe' -or $Filter -notmatch 'engine-a.exe' -or $Filter -notmatch 'engine-b.exe') { throw 'Process set' }
+            $supervisor
+            $proc
+            if ($duplicate) { $proc }
+        }
         Win32_ComputerSystem { $computer }
         Win32_OperatingSystem { [pscustomobject]@{LastBootUpTime=$boot} }
         default { throw 'Unexpected CIM class' }
     }
 }
 function Invoke-CimMethod($InputObject,$MethodName,$ErrorAction) {
+    if ($InputObject.ProcessId -eq $otherUser) { return [pscustomobject]@{ReturnValue=0;Domain='NT SERVICE';User='Other'} }
     [pscustomobject]@{ReturnValue=0;Domain='NT SERVICE';User='GourmelyPrint'}
 }
 function Get-NetTCPConnection($State,$LocalPort,$RemotePort,$ErrorAction) {
     if ($LocalPort -ne 8181) { throw 'Unexpected port' }
+    if ($State -eq 'Established' -and $swap) { $proc.ParentProcessId = 42 }
     $who = if ($State -eq 'Listen') { $owner } else { $peer }
     [pscustomobject]@{OwningProcess=$who; LocalAddress=$address; RemoteAddress='127.0.0.1'; RemotePort=49152}
 }
@@ -69,6 +78,17 @@ $peer = 42; Reject { Test-TrialQueues }; $peer = 99
 $address = '0.0.0.0'; Reject { Get-TrialHealth }; $address = '127.0.0.1'
 $proc.SessionId = 1; Reject { Get-TrialHealth }; $proc.SessionId = 0
 $proc.ExecutablePath = 'wrong'; Reject { Test-TrialQueues }; $proc.ExecutablePath = $path
+$proc.ParentProcessId = 42; Reject { Get-TrialHealth }; $proc.ParentProcessId = 98
+$supervisor.SessionId = 1; Reject { Get-TrialHealth }; $supervisor.SessionId = 0
+$supervisor.ExecutablePath = 'wrong'; Reject { Get-TrialHealth }; $supervisor.ExecutablePath = $path
+$owner = 98; Reject { Get-TrialHealth }; $owner = 99
+$duplicate = $true; Reject { Get-TrialHealth }; $duplicate = $false
+foreach ($entry in $supervisor,$proc) {
+    $otherUser = $entry.ProcessId; Reject { Test-TrialQueues }; $otherUser = 0
+    $line = $entry.CommandLine
+    $entry.CommandLine += ' --extra'; Reject { Test-TrialQueues }; $entry.CommandLine = $line
+}
+$swap = $true; Reject { Test-TrialQueues }; $swap = $false; $proc.ParentProcessId = 98
 Check ($requests -eq 2)
 $id = [guid]::NewGuid()
 Reject { Send-TrialPaper -Number 3 -TrialId $id }

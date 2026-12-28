@@ -1,5 +1,25 @@
 # Windows service MSI rehearsal
 
+**Disposable Windows lab only.** This combined build on `lab/m649-combined`
+is distinct from the earlier trial kit. Do not substitute its binary or
+scripts for a supervised trial. The artifact is for lab verification only.
+The immutable MSI supervisor runs as `NT SERVICE\GourmelyPrint` in session 0.
+Its direct child, the same image with `--engine`, owns port 8181. The channel
+checks both processes, the listener and the established peer before sending
+any credential. It rejects downloaded slots, other owners or extra processes.
+This check is local to this baseline rehearsal, not a restriction on normal
+engine updates.
+
+The lab kills the child first and expects the parent to replace it. It then
+kills the parent and checks that the job removed the replacement before
+checking SCM recovery. The supervisor allows one baseline replacement in
+60 seconds. Repeated failure stops the service instead of retrying forever.
+With network egress blocked, upgrade snapshots
+compare update directory identity, permissions and stable state; only the
+heartbeat timestamp may change. The lab parks both paired directories
+before testing a fresh install. Signed downloads and fallback require the
+[separate update rehearsal](../update-lab.md).
+
 The workflow checks the real service template before either Rust build. It
 uses Tauri's bundle-only command with a throwaway stub in a separate target.
 Only one candle.exe may exist under %LOCALAPPDATA%/tauri, with its linker
@@ -15,7 +35,7 @@ exclusive read attempts, known action names, error numbers and property
 presence, not free text. Only after both jobs pass does CI upload service.msi
 and SHA256SUMS, without keys, tickets, logs or station files. It does not
 sign or publish a release. The portable contract tests
-are `node --test tests/service-msi.test.mjs`.
+are `node --test tests/service-msi.test.mjs tests/trial-channel.test.mjs`.
 
 `build.ps1 -Wix <tools-directory> -Exe <release-print-bridge.exe> -OutputDirectory <existing-directory>`
 writes `service.msi`. Use only the Windows release binary. The product family

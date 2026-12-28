@@ -461,6 +461,9 @@ enum Ended {
 type Outbound = (u64, mpsc::UnboundedSender<String>);
 
 struct QueuedJob {
+    // Keep the service alive through queueing, the durable claim, the spooler
+    // call and recording the result, even while the connection changes.
+    _activity: crate::maintenance::Permit<'static>,
     job: PrintJob,
     generation: u64,
     default_printer: Option<String>,
@@ -1000,7 +1003,12 @@ async fn run_connection(
                                 // `try_send`, not `send`: blocking the reader on
                                 // a full queue also blocks the heartbeat, and a
                                 // slow printer would look like a dead link.
+                                let Some(activity) = crate::maintenance::reserve() else {
+                                    // Nothing claimed. Leave this job to server replay.
+                                    break 'read Ended::Saturated;
+                                };
                                 match jobs.try_send(QueuedJob {
+                                    _activity: activity,
                                     job,
                                     generation,
                                     default_printer: handle.settings.snapshot().default_printer,
@@ -1826,6 +1834,7 @@ mod tests {
         let ledger = JobLedger::open(&path).expect("open ledger");
         let (tx, rx) = mpsc::channel(1);
         tx.send(QueuedJob {
+            _activity: crate::maintenance::reserve().unwrap(),
             job: PrintJob {
                 job_id: "job-from-station-a".into(),
                 role: String::new(),
@@ -1904,6 +1913,7 @@ mod tests {
             let ledger = JobLedger::open(&path).expect("ledger");
             let (tx, rx) = mpsc::channel(1);
             tx.send(QueuedJob {
+                _activity: crate::maintenance::reserve().unwrap(),
                 job: PrintJob {
                     job_id: "old-station-pool-job".into(),
                     role: String::new(),

@@ -18,6 +18,8 @@ fn main() {
     .and_then(|mode| match mode {
         Mode::Exit => Ok(()),
         #[cfg(all(windows, not(debug_assertions)))]
+        Mode::Engine => print_bridge_lib::service::engine().map_err(|e| e.to_string()),
+        #[cfg(all(windows, not(debug_assertions)))]
         Mode::Service => print_bridge_lib::service::dispatch().map_err(|e| e.to_string()),
         #[cfg(all(windows, not(debug_assertions)))]
         Mode::Viewer => {

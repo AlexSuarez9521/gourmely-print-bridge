@@ -1,8 +1,9 @@
 //! Windows own-process service. Only the SCM callback starts the engine.
 use crate::{
     config::{validated_server_url, SettingsStore},
+    maintenance,
     relay::{self, RelayState},
-    service_mode::{supervise, Phase},
+    service_mode, service_process, service_supervisor, windows_runtime,
 };
 use std::{
     ffi::c_void,
@@ -81,23 +82,20 @@ unsafe extern "system" fn service_main(_: u32, _: *mut *mut u16) {
         Ok(())
     };
     let outcome = std::panic::catch_unwind(|| {
-        supervise(
-            |phase| {
-                report(
-                    match phase {
-                        Phase::Starting => SERVICE_START_PENDING,
-                        Phase::Running => SERVICE_RUNNING,
-                        Phase::Stopping => SERVICE_STOP_PENDING,
-                    },
-                    0,
-                )
+        report(SERVICE_START_PENDING, 0)?;
+        windows_runtime::require_service_user()?;
+        windows_runtime::own_tree()?;
+        service_supervisor::run(
+            service_supervisor::Platform {
+                station: crate::windows_acl::handoff::station_for_update,
+                clocks: windows_runtime::clocks,
+                minute: || windows_runtime::clocks().0,
+                queues: windows_runtime::queues_empty,
+                directory: crate::windows_acl::handoff::update_dir,
             },
-            start,
-            || {
-                while !STOP.load(Ordering::Acquire) {
-                    thread::sleep(Duration::from_millis(100));
-                }
-            },
+            || report(SERVICE_RUNNING, 0),
+            || STOP.load(Ordering::Acquire),
+            || report(SERVICE_STOP_PENDING, 0),
         )
     });
     let code = match outcome {
@@ -110,6 +108,26 @@ unsafe extern "system" fn service_main(_: u32, _: *mut *mut u16) {
     };
     CLEAN_EXIT.store(code == 0, Ordering::Release);
     let _ = report(SERVICE_STOPPED, code);
+}
+
+/// The service account is required even when this command is invoked directly.
+/// Hold the ledger and runtime for the entire lifetime of the inherited pipes.
+pub fn engine() -> io::Result<()> {
+    windows_runtime::require_service_user()?;
+    maintenance::hold_at_boot();
+    #[cfg(feature = "service-lab")]
+    if option_env!("GOURMELY_LAB_FAIL").is_some() {
+        thread::sleep(Duration::from_secs(30));
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    let _runtime = start()?;
+    service_process::serve_control(
+        io::stdin().lock(),
+        io::stdout().lock(),
+        service_mode::engine_version(),
+        maintenance::drain,
+        maintenance::resume,
+    )
 }
 
 fn start() -> io::Result<tokio::runtime::Runtime> {

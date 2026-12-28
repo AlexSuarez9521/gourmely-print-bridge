@@ -65,7 +65,7 @@ mod tests {
         let live = root.join("station");
         let stage = root.join("stage");
         let install = |fail| {
-            provision_at(
+            checkpoint_directory(
                 &live,
                 &stage,
                 |dir| fs::create_dir(dir),
@@ -89,6 +89,38 @@ mod tests {
         assert_eq!(fs::read(live.join("config.json")).unwrap(), b"paired");
         assert!(!stage.exists());
         fs::remove_file(live.join("config.json")).unwrap();
+        fs::remove_dir(live).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn an_interrupted_update_checkpoint_leaves_no_live_directory() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("update-retry-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let live = root.join("updates");
+        let stage = root.join("new");
+        let attempt = |error| {
+            checkpoint_directory(
+                &live,
+                &stage,
+                |p| fs::create_dir(p),
+                |p| {
+                    assert_eq!(p, stage);
+                    assert!(!live.exists());
+                    if error {
+                        Err(io::Error::other("failed registry flush"))
+                    } else {
+                        Ok(())
+                    }
+                },
+                |s, d| fs::rename(s, d),
+            )
+        };
+        assert!(attempt(true).is_err());
+        assert!(!stage.exists() && !live.exists());
+        attempt(false).unwrap();
+        assert!(live.is_dir() && !stage.exists());
         fs::remove_dir(live).unwrap();
         fs::remove_dir(root).unwrap();
     }
@@ -163,7 +195,7 @@ fn cashier<'a>(
 pub(super) const SERVICE_ACCOUNT: &str = r"NT SERVICE\GourmelyPrint";
 
 #[cfg(windows)]
-fn service_sid() -> io::Result<String> {
+pub(crate) fn service_sid() -> io::Result<String> {
     let sid = super::account_sid(SERVICE_ACCOUNT)?;
     if !sid.starts_with("S-1-5-80-") {
         return Err(super::ambiguous_acl());
@@ -279,6 +311,18 @@ pub(crate) fn transfer(restore: bool, allow_new: bool) -> io::Result<()> {
         Ok(())
     };
     let service = service_sid()?;
+    if !restore {
+        let updates = dir.with_file_name("GourmelyPrint.Updates");
+        if !exists_or_error(&updates)? {
+            publish_private(&updates, &service, |stage| {
+                key.set_value("UpdateDirectory", &directory_id(&pin(stage, true)?)?)?;
+                flush()
+            })?;
+        }
+        // Do not adopt a directory that existed before the elevated installation.
+        flush()?;
+        check_update_dir(&key, &updates)?;
+    }
     if plan(
         exists_or_error(&dir)?,
         saved.is_some(),
@@ -351,6 +395,48 @@ pub(crate) fn transfer(restore: bool, allow_new: bool) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn check_update_dir(key: &winreg::RegKey, path: &std::path::Path) -> io::Result<std::fs::File> {
+    let dir = pin(path, true)?;
+    let expected: String = key.get_value("UpdateDirectory")?;
+    if directory_id(&dir)? != expected
+        || super::managed_user_sid(path)?.as_deref() != Some(&service_sid()?)
+    {
+        return Err(super::ambiguous_acl());
+    }
+    Ok(dir)
+}
+
+#[cfg(all(windows, not(debug_assertions)))]
+pub(crate) fn station_for_update() -> Option<String> {
+    // The engine has already verified the directory and currently owns the
+    // ledgers. Polling must not re-run startup ACL repair on those files.
+    let dir = machine_dir().ok()?;
+    let service = service_sid().ok()?;
+    let config = dir.join("config.json");
+    for path in [&dir, &config] {
+        if !super::exists_or_error(path).ok()? || super::managed_user_sid(path).ok()?? != service {
+            return None;
+        }
+    }
+    crate::config::read_for_service(&config).ok()?.station_id
+}
+
+#[cfg(all(windows, not(debug_assertions)))]
+pub(crate) fn update_dir() -> io::Result<(std::path::PathBuf, std::fs::File)> {
+    use winreg::{
+        enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY},
+        RegKey,
+    };
+    let key = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(
+        r"SOFTWARE\GourmelyPrint\Migration",
+        KEY_READ | KEY_WOW64_64KEY,
+    )?;
+    let path = machine_dir()?.with_file_name("GourmelyPrint.Updates");
+    let handle = check_update_dir(&key, &path)?;
+    Ok((path, handle))
+}
+
 #[derive(Debug, Eq, PartialEq)]
 enum Setup {
     Provision,
@@ -400,17 +486,28 @@ fn provision(
     service: &str,
     remember: impl FnOnce(&std::fs::File) -> io::Result<()>,
 ) -> io::Result<()> {
+    publish_private(dir, service, |path| {
+        crate::config::provision_service_settings(path)?;
+        crate::config::read_for_service(&path.join("config.json"))?;
+        remember(&pin(path, true)?)
+    })
+}
+
+// Publish only after the registry identity for this exact directory is durable.
+// A crash before publication can leave private staging, never a live orphan.
+#[cfg(windows)]
+fn publish_private(
+    dir: &std::path::Path,
+    service: &str,
+    prepare: impl FnOnce(&std::path::Path) -> io::Result<()>,
+) -> io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
     let staging = dir.with_file_name(format!("GourmelyPrint.setup-{}", uuid::Uuid::new_v4()));
-    provision_at(
+    checkpoint_directory(
         dir,
         &staging,
         |path| create_private_directory(path, service),
-        |path| {
-            crate::config::provision_service_settings(path)?;
-            crate::config::read_for_service(&path.join("config.json"))?;
-            remember(&pin(path, true)?)
-        },
+        prepare,
         |from, to| {
             let source = super::wide(from.as_os_str());
             let target = super::wide(to.as_os_str());
@@ -425,7 +522,7 @@ fn provision(
     )
 }
 
-fn provision_at(
+fn checkpoint_directory(
     live: &std::path::Path,
     stage: &std::path::Path,
     create: impl FnOnce(&std::path::Path) -> io::Result<()>,

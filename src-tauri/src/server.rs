@@ -638,6 +638,9 @@ async fn run_print(
     bytes: Vec<u8>,
     intent_id: Option<String>,
 ) -> WsResponse {
+    let Some(reservation) = crate::maintenance::reserve() else {
+        return WsResponse::err(id, "Actualización en curso. No se aceptó la impresión.");
+    };
     let permit = match Arc::clone(&state.print_slots).acquire_owned().await {
         Ok(permit) => permit,
         Err(error) => return WsResponse::err(id, format!("local print pool closed: {error}")),
@@ -645,6 +648,8 @@ async fn run_print(
     let state = state.clone();
     let fallback_id = id.clone();
     match tokio::task::spawn_blocking(move || {
+        // Dropping the client's future cannot cancel an active spooler call.
+        let _reservation = reservation;
         let _permit = permit;
         if let Some(intent_id) = intent_id {
             return print_with_intent(&state, id, printer_name, &bytes, intent_id);
@@ -767,7 +772,7 @@ pub(crate) async fn serve_mode(
 
     let state = ServerState {
         started_at: Instant::now(),
-        version: env!("CARGO_PKG_VERSION"),
+        version: crate::service_mode::engine_version(),
         settings,
         relay,
         local_ledger: Arc::new(LocalLedgerManager::from_path(

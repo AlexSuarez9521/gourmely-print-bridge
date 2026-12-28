@@ -1,0 +1,30 @@
+name: Windows service updater rehearsal
+on:
+  push:
+    branches: [lab/m649-updater-020]
+
+permissions:
+  contents: read
+
+jobs:
+  updater:
+    if: github.repository == 'AlexSuarez9521/gourmely-print-bridge'
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: node --test tests/update-lab.test.mjs
+      - run: npm ci
+      - run: npm run build
+      - name: Exercise signed offers, an unresponsive trial and recovery
+        shell: pwsh
+        env:
+          LAB_ENVIRONMENT: ${{ runner.environment }}
+        run: ./ops/update-lab.ps1

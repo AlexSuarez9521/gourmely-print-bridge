@@ -1,7 +1,7 @@
 name: Windows service MSI rehearsal
 on:
   push:
-    branches: [lab/m649-trial]
+    branches: [lab/m649-combined]
 
 permissions:
   contents: read
@@ -55,7 +55,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Check installer contracts
         working-directory: candidate
-        run: node --test tests/service-msi.test.mjs
+        run: node --test tests/service-msi.test.mjs tests/trial-channel.test.mjs
       - name: Build stock 0.1.9 and service MSI, exercise Windows handle sharing
         shell: pwsh
         env:
@@ -100,7 +100,7 @@ jobs:
         if: success() && needs.busy.result == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: service-msi
+          name: service-msi-combined-lab-only
           if-no-files-found: error
           retention-days: 2
           path: |

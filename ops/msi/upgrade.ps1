@@ -11,7 +11,7 @@ function Assert-LateFailure($Code, [string]$Log) {
 }
 
 function Assert-UpgradeSnapshot($Before, $After) {
-    foreach ($key in 'image','settings','acl','principal','fresh','files') {
+    foreach ($key in 'image','settings','acl','principal','fresh','files','updateId','updateAcl','updateFiles') {
         if ($Before[$key] -cne $After[$key]) { throw "Upgrade changed $key" }
     }
 }
@@ -32,7 +32,7 @@ function Stop-ProbeService {
         throw 'Not the disposable test service'
     }
     if ($svc.State -ne 'Stopped') { Stop-Service -Name 'GourmelyPrint' -ErrorAction Stop }
-    if ((Service).State -ne 'Stopped' -or (Get-Process print-bridge -ErrorAction SilentlyContinue)) {
+    if ((Service).State -ne 'Stopped' -or (Get-Process print-bridge,engine-a,engine-b -ErrorAction SilentlyContinue)) {
         throw 'Expected one stopped engine and no open viewer'
     }
 }
@@ -44,7 +44,22 @@ function Get-UpgradeSnapshot {
             $name + ':' + (Get-FileHash -LiteralPath $path).Hash + ':' + (Get-Acl -LiteralPath $path).Sddl
         }
     }
+    $updateId = (Get-Item $checkpoint).GetValue('UpdateDirectory')
+    if (!$updateId) { throw 'Missing private update directory identity' }
+    # Egress is blocked for this image, so only the heartbeat may change.
+    # A partially written file, unexpected engine or lost state is not benign.
+    $updateFiles = foreach ($file in Get-ChildItem -LiteralPath $updates -Force) {
+        if ($file.Name -cne 'update.json' -or $file.PSIsContainer -or
+            ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected update file' }
+        $record = Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json
+        if (!$record.last_alive) { throw 'Missing heartbeat' }
+        $record.PSObject.Properties.Remove('last_alive')
+        (Get-Acl -LiteralPath $file.FullName).Sddl + ':' + ($record | ConvertTo-Json -Depth 8 -Compress)
+    }
     return [ordered]@{
+        updateId = $updateId
+        updateAcl = (Get-Acl -LiteralPath $updates).Sddl
+        updateFiles = $updateFiles -join '|'
         image = (Get-FileHash $exe).Hash
         settings = (Get-FileHash $config).Hash
         acl = AclSnapshot
@@ -60,6 +75,7 @@ function Invoke-UpgradeProbe([bool]$Paired) {
     Stop-ProbeService
     $id = Get-ServiceProduct
     $before = Get-UpgradeSnapshot
+    if ($Paired -and !$before.updateFiles) { throw 'Paired supervisor did not persist its heartbeat' }
     if (($Paired -and $before.principal -cne $sid) -or
         (!$Paired -and (!$before.fresh -or $before.principal))) { throw 'Unexpected starting ownership' }
 

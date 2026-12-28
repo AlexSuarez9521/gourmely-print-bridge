@@ -17,7 +17,7 @@ Reject { Assert-LateFailure 1603 'Error 1603. WIXFAILWHENDEFERRED=1' }
 Reject { Assert-LateFailure 1603 ($good.Replace('RemoveExistingProducts','AppSearch')) }
 Reject { Assert-LateFailure 1603 ($good.Replace('CustomAction WixFailWhenDeferred','CustomAction Transfer')) }
 Reject { Assert-LateFailure 1603 ($good.Replace('devuelto 1','devuelto 3')) }
-$baseline=[ordered]@{image='exe';settings='json';acl='service';principal='original';fresh='';files='ledger'}
+$baseline=[ordered]@{image='exe';settings='json';acl='service';principal='original';fresh='';files='ledger';updateId='dir-id';updateAcl='service';updateFiles='slots'}
 Assert-UpgradeSnapshot $baseline $baseline
 foreach ($field in $baseline.Keys) {
     $changed=[ordered]@{} + $baseline

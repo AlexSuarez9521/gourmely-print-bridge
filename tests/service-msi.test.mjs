@@ -10,7 +10,7 @@ function readContract(path) {
 
 test('isolated hosted MSI build from the pinned Tauri release, never a publication', () => {
   const yaml = readContract('.github/workflows/service-msi.yml');
-  assert.match(yaml, /branches: \[lab\/m649-trial\]/);
+  assert.match(yaml, /branches: \[lab\/m649-combined\]/);
   assert.match(yaml, /permissions:\s+contents: read\s+jobs:/);
   assert.match(yaml, /runs-on: windows-latest/);
   assert.match(yaml, /75b4cb1270b13888224152e144671a5d64987a14/);
@@ -66,6 +66,16 @@ test('the Windows compiler gets names relative to the same working directory as 
   const yaml = readContract('ops/msi/preflight.ps1');
   assert.match(yaml, /Push-Location \$probeBin[\s\S]+Set-Content -LiteralPath 'Probe.cs'[\s\S]+\/out:print-bridge\.exe Probe\.cs\s+\$stub = \(Get-Item -LiteralPath 'print-bridge\.exe'\).FullName\s+Pop-Location/);
   assert.doesNotMatch(yaml, /\$probe\/Probe\.cs/);
+});
+
+test('SCM and worker recover separately, keeping the updater isolated from the fresh fixture', () => {
+  const lab = readContract('ops/msi/lab.ps1');
+  assert.match(lab, /Get-TrialOwner/);
+  assert.match(lab, /\$fresh\.Kill\(\)[\s\S]+\$parent\.Kill\(\)[\s\S]+\$replacement\.WaitForExit/);
+  assert.match(lab, /Rename-Item -LiteralPath \$updates[\s\S]+Healthy '0\.2\.0' \$false/);
+  assert.match(readContract('ops/msi/trial-lab.ps1'), /refs\/heads\/lab\/m649-combined/);
+  assert.match(readContract('src-tauri/src/service.rs'), /service_supervisor::run\([\s\S]+serve_wss\(settings, relay, true\)/);
+  assert.match(readContract('src-tauri/src/lib.rs'), /serve_wss\(settings, server_relay, false\)/);
 });
 
 test('only the tested MSI and its checksum leave a green disposable lab', () => {

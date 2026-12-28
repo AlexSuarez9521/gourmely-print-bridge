@@ -6,6 +6,7 @@ Set-StrictMode -Version Latest
 Assert-LabRunner ([Environment]::GetEnvironmentVariables()) $IsWindows
 . "$PSScriptRoot/checks.ps1"
 . "$PSScriptRoot/upgrade.ps1"
+. "$PSScriptRoot/../trial/channel.ps1"
 
 $packages = if ($BusyOnly) { Join-Path $env:RUNNER_TEMP 'wix-probe' } else { $env:RUNNER_TEMP }
 $serviceMsi = Join-Path $packages 'service.msi'
@@ -13,6 +14,7 @@ $tried = (Get-FileHash $serviceMsi -Algorithm SHA256).Hash
 Write-Host "MSI SHA256 before first install: $tried"
 $exe = Join-Path $env:ProgramFiles 'GourmelyPrint Bridge\print-bridge.exe'
 $data = Join-Path $env:ProgramData 'GourmelyPrint'
+$updates = Join-Path $env:ProgramData 'GourmelyPrint.Updates'
 $config = Join-Path $data 'config.json'
 $checkpoint = 'HKLM:\SOFTWARE\GourmelyPrint\Migration'
 $account = 'NT SERVICE\GourmelyPrint'
@@ -35,7 +37,7 @@ function Assert-Version($expected) {
 }
 function Assert-Absent {
     if ((Registered) -or (Service) -or (Test-Path $exe) -or (Previous) -or
-        (Get-Process print-bridge -ErrorAction SilentlyContinue) -or
+        (Get-Process print-bridge,engine-a,engine-b -ErrorAction SilentlyContinue) -or
         (Get-NetTCPConnection -LocalPort 8181 -State Listen -ErrorAction SilentlyContinue)) {
         throw 'Existing bridge, service, listener or checkpoint'
     }
@@ -82,9 +84,16 @@ function Healthy($version, [bool]$paired, $prior = 0, $Registration = $version) 
         $raw = curl.exe --silent --fail --max-time 2 --noproxy '*' --resolve "$($name):8181:127.0.0.1" "https://$($name):8181/health"
         if ($LASTEXITCODE) { continue }
         $health = $raw | ConvertFrom-Json
-        $workers = @(Get-Process print-bridge)
-        $worker = $workers[0]
-        if ($workers.Count -ne 1 -or $worker.Id -eq $prior -or $worker.Path -ne $exe -or
+        if ($version -eq '0.2.0') {
+            $svc = Service
+            if ($svc.State -eq 'Start Pending') { continue }
+            $worker = Get-Process -Id (Get-TrialOwner) -ErrorAction Stop
+        } else {
+            $workers = @(Get-Process print-bridge,engine-a,engine-b -ErrorAction SilentlyContinue)
+            if ($workers.Count -ne 1) { throw 'Expected a single legacy process' }
+            $worker = $workers[0]
+        }
+        if ($worker.Id -eq $prior -or $worker.Path -ne $exe -or
             (Get-NetTCPConnection -LocalPort 8181 -State Listen).OwningProcess -ne $worker.Id -or
             $health.version -cne $version -or $health.ok -isnot [bool] -or !$health.ok -or
             $health.relay.paired -isnot [bool] -or $health.relay.paired -ne $paired -or
@@ -93,9 +102,7 @@ function Healthy($version, [bool]$paired, $prior = 0, $Registration = $version) 
         }
         if ($paired -and (Get-FileHash $config).Hash -cne $configHash) { throw 'Station settings changed' }
         if ($version -eq '0.2.0') {
-            $svc = Service
-            if ($svc.State -eq 'Start Pending') { continue }
-            if ($svc.State -ne 'Running' -or $svc.ProcessId -ne $worker.Id -or $worker.SessionId -ne 0 -or
+            if ($svc.State -ne 'Running' -or $svc.ProcessId -eq $worker.Id -or $worker.SessionId -ne 0 -or
                 $svc.PathName -ne ('"' + $exe + '" --service') -or $svc.StartName -ne $account -or
                 $svc.StartMode -ne 'Auto' -or $health.configuration_security -or
                 'Spooler' -notin (Get-Service GourmelyPrint).ServicesDependedOn.Name) {
@@ -111,7 +118,7 @@ function Healthy($version, [bool]$paired, $prior = 0, $Registration = $version) 
 }
 
 Assert-Absent
-if ((Test-Path $data) -or (Test-Path $checkpoint) -or (Test-Path (Split-Path $exe))) { throw 'Fresh runner required' }
+if ((Test-Path $data) -or (Test-Path $updates) -or (Test-Path $checkpoint) -or (Test-Path (Split-Path $exe))) { throw 'Fresh runner required' }
 # The stock desktop checks for a public update on startup. Confine only this image.
 New-NetFirewallRule -DisplayName 'Disposable bridge egress guard' -Profile Any `
     -Program $exe -Direction Outbound -Action Block `
@@ -214,14 +221,25 @@ Healthy '0.2.0' $true | Out-Null
 Invoke-UpgradeProbe $true
 if ((AclSnapshot) -cne $acl -or (Get-FileHash $config).Hash -cne $configHash) { throw 'Next MSI lost legacy ownership' }
 # Retain the private paired fixture under its original DACL on this volume.
-Rename-Item -LiteralPath $data -NewName "GourmelyPrint-paired-$([guid]::NewGuid())"
+$suffix = [guid]::NewGuid()
+Rename-Item -LiteralPath $data -NewName "GourmelyPrint-paired-$suffix"
+Rename-Item -LiteralPath $updates -NewName "GourmelyPrint.Updates-paired-$suffix"
 
 Transaction service
 $fresh = Healthy '0.2.0' $false
 if ((Previous) -or !(Test-Path $config)) { throw 'Invalid clean installation' }
+# Kill the engine, then the SCM supervisor. Distinguish in-process
+# worker replacement from SCM recovery, and prove the job reaped its child.
+$parent = Get-Process -Id (Service).ProcessId -ErrorAction Stop
 $fresh.Kill()
 if (!$fresh.WaitForExit(10000)) { throw 'Injected crash did not stop process' }
-Healthy '0.2.0' $false $fresh.Id | Out-Null
+$replacement = Healthy '0.2.0' $false $fresh.Id
+if ($parent.HasExited -or (Service).ProcessId -ne $parent.Id) { throw 'Worker loss took down supervisor' }
+$parent.Kill()
+if (!$parent.WaitForExit(10000) -or !$replacement.WaitForExit(10000)) { throw 'Orphan after supervisor loss' }
+Healthy '0.2.0' $false $replacement.Id | Out-Null
+if ((Service).ProcessId -eq $parent.Id) { throw 'SCM did not replace the supervisor' }
+Write-Host 'Engine recovered in place; supervisor loss reaped its child and SCM recovered.'
 Invoke-UpgradeProbe $false
 
 if (!$busyProved) { throw 'Real pair: missing BlockBusy proof despite healthy return' }

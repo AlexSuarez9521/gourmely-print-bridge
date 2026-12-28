@@ -1,0 +1,56 @@
+import { strict as assert } from 'node:assert';
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+
+const cwd = new URL('../', import.meta.url);
+
+test('updater rehearsal has one branch, read-only checkout and no publication', () => {
+  const source = readFileSync(new URL('.github/workflows/service-update-lab.yml', cwd), 'utf8');
+  assert.match(source, /branches: \[lab\/m649-updater-020\]/);
+  assert.match(source, /permissions:\s+contents: read\s+jobs:/);
+  assert.match(source, /runs-on: windows-latest/);
+  assert.match(source, /persist-credentials: false/);
+  assert.match(source, /LAB_ENVIRONMENT: \$\{\{ runner.environment \}\}/);
+  assert.doesNotMatch(source, /upload-artifact|secrets|self-hosted|workflow_dispatch|write:/i);
+  const lab = readFileSync(new URL('ops/update-lab.ps1', cwd), 'utf8');
+  assert.match(lab, /cargo clean .* -p print-bridge/);
+  assert.match(lab, /cargo build --release --locked --bin print-bridge --features tauri\/custom-protocol,service-lab/);
+  assert.match(lab, /GOURMELY_LAB_FAIL = '1'/);
+  assert.match(lab, /signer @args \*> \$null/);
+});
+
+test('only the session-zero supervisor runs the update loop and gates the worker', () => {
+  const source = readFileSync(new URL('src-tauri/src/service.rs', cwd), 'utf8').replaceAll('\r\n', '\n');
+  const engine = source.split('pub fn engine()')[1] ?? '';
+  const parent = source.split('fn service_main(')[1].split('pub fn engine()')[0];
+  assert.match(parent, /require_service_user\(\)\?;[^]*own_tree\(\)\?;[^]*service_supervisor::run\(/);
+  assert.match(parent, /station: crate::windows_acl::handoff::station_for_update,/);
+  const acl = readFileSync(new URL('src-tauri/src/windows_acl/handoff.rs', cwd), 'utf8');
+  const lookup = acl.split('fn station_for_update()')[1].split(/\r?\n}/)[0];
+  assert.match(lookup, /machine_dir\(\)[^]*managed_user_sid[^]*read_for_service/);
+  assert.doesNotMatch(lookup, /load_for_service|protect_data_dir|verify_service_dir/);
+  assert.match(engine, /require_service_user\(\)\?;[^]*hold_at_boot\(\);[^]*start\(\)\?;[^]*serve_control\(/);
+  assert.match(engine, /#\[cfg\(feature = "service-lab"\)\]\s+if option_env!\("GOURMELY_LAB_FAIL"\)/);
+});
+
+function invoke(path) {
+  const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', path], {
+    cwd, encoding: 'utf8', timeout: 20000,
+    env: { ...process.env, LAB_ENVIRONMENT: 'not-hosted' },
+  });
+  assert.ifError(result.error);
+  return result;
+}
+
+test('portable probes reject stale feed evidence, retries and wrong runners', () => {
+  const result = invoke('tests/update-lab.ps1');
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.match(result.stdout, /Update lab probes passed/);
+});
+
+test('live rehearsal refuses an unsupported host before any Windows actions', () => {
+  const result = invoke('ops/update-lab.ps1');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Disposable hosted updater runner required/);
+});

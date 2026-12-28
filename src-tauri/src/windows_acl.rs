@@ -49,7 +49,7 @@ impl fmt::Display for ProtectedUserMismatch {
 
 impl std::error::Error for ProtectedUserMismatch {}
 
-fn sid_text(sid: *mut std::ffi::c_void) -> io::Result<String> {
+pub(crate) fn sid_text(sid: *mut std::ffi::c_void) -> io::Result<String> {
     let mut text = std::ptr::null_mut();
     // SAFETY: callers pass a valid Windows SID; Windows owns the output until LocalFree.
     if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {

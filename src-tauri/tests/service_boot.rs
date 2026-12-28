@@ -80,3 +80,20 @@ fn lost_scm_connection_cannot_leave_a_worker_running() {
     .is_err());
     assert_eq!(std::sync::Arc::strong_count(&engine), 1);
 }
+
+#[test]
+fn engine_is_a_distinct_fixed_mode_and_never_a_desktop_fallback() {
+    assert!(!service_mode::engine_version().is_empty());
+    let arg = OsString::from("--engine");
+    assert!(dispatch(std::slice::from_ref(&arg), Ok(false), false).is_err());
+    assert_eq!(
+        dispatch(std::slice::from_ref(&arg), Ok(false), true),
+        Ok(Mode::Engine)
+    );
+    for args in [
+        [arg.clone(), "--service".into()],
+        ["untrusted.exe".into(), arg],
+    ] {
+        assert!(dispatch(&args, Ok(false), true).is_err());
+    }
+}

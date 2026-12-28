@@ -1,12 +1,21 @@
 //! Process policy, independent of Windows and the desktop runtime.
 use std::{ffi::OsString, io};
 
+pub fn engine_version() -> &'static str {
+    #[cfg(feature = "service-lab")]
+    if let Some(value) = option_env!("GOURMELY_LAB_ENGINE_VERSION") {
+        return value;
+    }
+    env!("CARGO_PKG_VERSION")
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mode {
     Exit,
     Desktop,
     Viewer,
     Service,
+    Engine,
 }
 
 pub fn dispatch(
@@ -16,6 +25,13 @@ pub fn dispatch(
 ) -> Result<Mode, String> {
     if maintenance? {
         return Ok(Mode::Exit);
+    }
+    if args.iter().any(|a| a == "--engine") {
+        return if windows_release && args.len() == 1 {
+            Ok(Mode::Engine)
+        } else {
+            Err("Expected --engine alone on a Windows release build".into())
+        };
     }
     if args.iter().any(|a| a == "--service") {
         return if windows_release && args.len() == 1 {

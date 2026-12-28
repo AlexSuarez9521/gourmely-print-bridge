@@ -234,13 +234,24 @@ function Get-TrialOwner {
     if ($service.Count -ne 1 -or $listener.Count -ne 1 -or $service[0].State -ne 'Running' -or
         $service[0].PathName -ne ('"' + $expected + '" --service') -or
         $service[0].StartName -ne 'NT SERVICE\GourmelyPrint' -or $service[0].ProcessId -le 0 -or
-        $listener[0].LocalAddress -ne '127.0.0.1' -or $listener[0].OwningProcess -ne $service[0].ProcessId) { throw 'Identity' }
-    $worker = $service[0].ProcessId
-    $process = @(Get-CimInstance Win32_Process -Filter "ProcessId=$worker" -ErrorAction Stop)
-    if ($process.Count -ne 1 -or $process[0].ProcessId -ne $worker -or $process[0].SessionId -ne 0 -or
-        $process[0].ExecutablePath -ne $expected) { throw 'Worker' }
-    $account = Invoke-CimMethod -InputObject $process[0] -MethodName GetOwner -ErrorAction Stop
-    if ($account.ReturnValue -ne 0 -or $account.Domain -ne 'NT SERVICE' -or $account.User -ne 'GourmelyPrint') { throw 'Account' }
+        $listener[0].LocalAddress -ne '127.0.0.1') { throw 'Identity' }
+    $manager = $service[0].ProcessId
+    $worker = $listener[0].OwningProcess
+    # Only the immutable MSI engine is eligible here, not a downloaded slot.
+    $images = @(Get-CimInstance Win32_Process -Filter "Name='print-bridge.exe' OR Name='engine-a.exe' OR Name='engine-b.exe'" -ErrorAction Stop)
+    $controller = @($images | Where-Object ProcessId -eq $manager)
+    $child = @($images | Where-Object ProcessId -eq $worker)
+    if ($worker -le 0 -or $worker -eq $manager -or $images.Count -ne 2 -or
+        $controller.Count -ne 1 -or $child.Count -ne 1 -or $child[0].ParentProcessId -ne $manager -or
+        $controller[0].CommandLine -ne $service[0].PathName -or
+        $child[0].CommandLine -notin @(('"' + $expected + '" --engine'), ('"' + $expected + '" "--engine"'))) {
+        throw 'Worker'
+    }
+    foreach ($image in $images) {
+        if ($image.SessionId -ne 0 -or $image.ExecutablePath -ne $expected) { throw 'Location' }
+        $account = Invoke-CimMethod -InputObject $image -MethodName GetOwner -ErrorAction Stop
+        if ($account.ReturnValue -ne 0 -or $account.Domain -ne 'NT SERVICE' -or $account.User -ne 'GourmelyPrint') { throw 'Account' }
+    }
     return $worker
 }
 

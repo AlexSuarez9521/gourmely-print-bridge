@@ -25,6 +25,7 @@ pub mod error;
 pub mod instance_lock;
 pub mod job_ledger;
 pub mod local_job_ledger;
+mod maintenance;
 pub mod pairing;
 pub mod printer;
 pub mod relay;
@@ -32,12 +33,29 @@ pub mod server;
 #[cfg(all(windows, not(debug_assertions)))]
 pub mod service;
 pub mod service_mode;
+#[cfg(any(test, all(windows, not(debug_assertions))))]
+#[cfg_attr(test, allow(dead_code))]
+mod service_poll;
+#[cfg(any(test, all(windows, not(debug_assertions))))]
+mod service_process;
+#[cfg(any(test, all(windows, not(debug_assertions))))]
+#[cfg_attr(test, allow(dead_code))]
+mod service_supervisor;
+#[cfg(any(test, all(windows, not(debug_assertions))))]
+#[cfg_attr(test, allow(dead_code))]
+mod service_update;
 #[cfg(all(windows, not(debug_assertions)))]
 pub mod service_viewer;
+#[cfg(any(test, all(windows, not(debug_assertions))))]
+mod service_watch;
 pub mod tls_material;
 pub mod tray;
+pub mod update_feed;
+pub mod update_policy;
 #[cfg(windows)]
 pub mod windows_acl;
+#[cfg(any(test, all(windows, not(debug_assertions))))]
+mod windows_runtime;
 
 use tauri::{Manager, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
