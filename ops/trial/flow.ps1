@@ -39,11 +39,16 @@ function Invoke-TrialInstall {
     # idleness under the lock before stopping the pinned process.
     Stop-TrialDesktop -Desktop $original -AcquireStop { Enter-TrialWindow $record }
     Assert-TrialHistory -Restored -Unchanged
-    $gate = Enter-TrialWindow $record
+    # The launch lease is separate from the return lock. A return either
+    # fences a not-yet-started installer or sees the registered service.
+    $launch = Open-TrialLaunchGate
     try {
+        Assert-TrialWindow $record
         if ((Get-TrialEdition) -ne 'legacy') { throw 'The original registration changed.' }
-        Invoke-TrialMsi install
-    } finally { $gate.Dispose() }
+        Set-TrialMark 'launching'
+        Invoke-TrialMsi install $launch
+    } finally { $launch.Dispose() }
+    Assert-TrialWindow $record
     Assert-PreviousCashier $original.Sid
     Wait-TrialService
     Assert-TrialHistory
@@ -104,6 +109,16 @@ function Invoke-TrialReturn([switch]$Timer) {
         if (Test-TrialMark 'done') { return }
         # A timed-out msiexec client may still be committing. Never infer
         # rollback from the old registration while that transaction is live.
+        Assert-InstallerIdle
+        if (!(Test-TrialMark 'launching') -or (Get-TrialEdition) -ne 'service') {
+            # The returning mark excludes any later launch. If an earlier
+            # launch still owns the lease, retry on the next tick.
+            $fence = Open-TrialLaunchGate
+            $fence.Dispose()
+        }
+        # A registered service proves the one-shot launch already happened,
+        # even if the operator froze before releasing its lease. Never
+        # interrupt an unsettled transaction in either case.
         Assert-InstallerIdle
         if ((Get-TrialEdition) -eq 'service') {
             Assert-LegacyIdle

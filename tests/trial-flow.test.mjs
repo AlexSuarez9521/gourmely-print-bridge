@@ -63,3 +63,12 @@ for (const probe of ['client', 'recovery']) {
     assert.match(result.stdout, /Guard probes passed/);
   });
 }
+
+test('a failed digest cannot leave an executable kit at the live destination', () => {
+  const src = readFileSync(new URL('../ops/trial/stage.ps1', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const publish = src.indexOf('[IO.Directory]::Move($dst,$live)');
+  assert.ok(src.indexOf('[guid]::NewGuid()') > 0);
+  assert.ok(publish > src.indexOf("throw 'Untrusted kit."));
+  assert.ok(publish > src.indexOf('inventory.sha256'));
+  assert.ok(publish < src.indexOf('. "$live\\kit.ps1"'));
+});

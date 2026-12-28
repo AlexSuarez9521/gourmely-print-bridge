@@ -36,6 +36,12 @@ function Open-TrialGate {
     $script:held
 }
 $script:held=$null
+function Open-TrialLaunchGate {
+    if ($script:launch -and $script:launch.CanWrite) { throw 'Launcher frozen' }
+    $script:launch=[IO.MemoryStream]::new()
+    $script:launch
+}
+$script:launch=$null
 function Stop-TrialDesktop($Desktop,$AcquireStop) {
     $lock=& $AcquireStop
     try { Event 'stop'; if ($fail -eq 'stop') {throw 'stop'} } finally { $lock.Dispose() }
@@ -47,6 +53,12 @@ function Invoke-TrialMsi($operation) {
     Event $operation
     if ($fail -eq $operation) {throw 'transaction'}
     $script:edition=@{install='service';remove='absent';restore='legacy'}[$operation]
+    if ($fail -eq 'suspend' -and $operation -eq 'install') {
+        # Simulate a frozen operator after MSI settled, before returning control.
+        $script:now=$plan.Deadline
+        Invoke-TrialReturn -Timer
+        Event 'recovered-without-operator'
+    }
 }
 function Get-LegacyHash { 'image' }
 function Restore-TrialDesktop($Desktop) { Event 'resume'; $loggedIn }
@@ -136,6 +148,11 @@ Check ($edition -eq 'absent' -and 'disarm' -notin $events)
 $script:fail=''
 Invoke-TrialReturn -Timer
 Check ($edition -eq 'legacy' -and (Test-TrialMark 'done'))
+Reset
+$script:fail='suspend'
+Reject { Invoke-TrialStep Install }
+Check ('recovered-without-operator' -in $events -and $edition -eq 'legacy' -and (Test-TrialMark 'done'))
+Check (!(Test-TrialMark 'installed') -and @($events | Where-Object { $_ -eq 'restore' }).Count -eq 1)
 Reset
 $fromPackage='different'
 $pending=$false

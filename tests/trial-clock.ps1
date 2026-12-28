@@ -48,6 +48,10 @@ Start-ReturnClock
 Check ($active -and $task.Principal.UserId -eq 'S-1-5-18')
 Check ($task.Actions[0].Arguments.EndsWith("return.ps1`" -Timer -KitHash $KitHash"))
 Reject { Start-ReturnClock }
+$KitHash='bB'*32
+Stop-ReturnClock
+Check ($null -eq $task)
+Start-ReturnClock
 $task.Actions[0].Arguments='different'
 Reject { Stop-ReturnClock }
 Check ($null -ne $task)

@@ -55,6 +55,7 @@ function Set-TrialMark($name) {
     try { $file.Flush($true) } finally { $file.Dispose() }
 }
 function Open-TrialGate { [IO.File]::Open((Join-Path $PSScriptRoot 'transition.lock'),'OpenOrCreate','ReadWrite','None') }
+function Open-TrialLaunchGate { [IO.File]::Open((Join-Path $PSScriptRoot 'launch.lock'),'OpenOrCreate','ReadWrite','None') }
 function Get-TrialTicks { [datetime]::UtcNow.Ticks }
 function Save-TrialPlan($value) {
     $file=[IO.File]::Open((Join-Path $PSScriptRoot 'plan.tmp'),'CreateNew','Write','None')
@@ -99,13 +100,16 @@ function Assert-PreviousRestored {
     Assert-NoPrintService
     if (Get-PreviousCashier) { throw 'Migration still active.' }
 }
-function Invoke-TrialMsi([ValidateSet('install','remove','restore')]$operation) {
+function Invoke-TrialMsi([ValidateSet('install','remove','restore')]$operation,$LaunchGate=$null) {
     Assert-TrialKit $KitHash -Phase $operation
     $package=if ($operation -eq 'restore') { 'legacy.msi' } else { 'service.msi' }
     $verb=if ($operation -eq 'remove') { '/x' } else { '/i' }
     $msi=Join-Path $PSScriptRoot $package
     $arguments=$verb + ' "' + $msi + '" /qn /norestart'
     $p=Start-Process -FilePath 'C:\Windows\System32\msiexec.exe' -ArgumentList $arguments -PassThru
+    # A suspended waiter must not hold the launch lease. The caller also
+    # disposes it on error. The real MSI client remains visible to the clock.
+    if ($LaunchGate) { $LaunchGate.Dispose() }
     try {
         if (!$p.WaitForExit(120000)) { throw 'MSI timeout. Do not kill Windows Installer.' }
         if ($p.ExitCode -ne 0) { throw "MSI $operation failed: $($p.ExitCode)" }

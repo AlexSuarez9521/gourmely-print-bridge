@@ -2,11 +2,12 @@
 [CmdletBinding()]param([Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$KitHash)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
-$dst='C:\Program Files\GourmelyPrint Trial'
+$live='C:\Program Files\GourmelyPrint Trial'
+$dst=$live + '.staging-' + [guid]::NewGuid().ToString('N')
 if ($PSVersionTable.PSEdition -ne 'Desktop' -or ![Environment]::Is64BitProcess -or
     !([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
         [Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Elevated Windows PowerShell x64 required.' }
-if (Test-Path -LiteralPath $dst) { throw 'Trial directory exists. Do not reuse a previous trial.' }
+if (Test-Path -LiteralPath $live) { throw 'Trial directory exists. Do not reuse a previous trial.' }
 $acl = [Security.AccessControl.DirectorySecurity]::new()
 $acl.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
 [void][IO.Directory]::CreateDirectory($dst,$acl)
@@ -30,6 +31,8 @@ try {
     if ($sum -ne $KitHash) { throw 'Untrusted kit. Nothing installed.' }
 } finally { $sha.Dispose() }
 [IO.File]::WriteAllLines((Join-Path $dst 'inventory.sha256'),[string[]]$hashes,[Text.Encoding]::ASCII)
-. "$dst\kit.ps1"
+# Same protected parent, no replacement. Failed staging never publishes a helper.
+[IO.Directory]::Move($dst,$live)
+. "$live\kit.ps1"
 Assert-TrialKit $KitHash
 Write-Host 'Kit staged. No changes to printing.'
