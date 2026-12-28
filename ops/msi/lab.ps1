@@ -194,9 +194,50 @@ Healthy '0.1.9' $true | Out-Null
 Write-Host "MSI removal through healthy 0.1.9: $($timer.ElapsedMilliseconds) ms. Reboot and physical printing NOT tested."
 $legacy.Kill()
 if (!$legacy.WaitForExit(10000)) { throw 'Restored process did not exit' }
-# Use the inbox Windows PowerShell; that is what the operator has.
-& "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -NonInteractive -File "$PSScriptRoot/trial-lab.ps1"
-if ($LASTEXITCODE -ne 0) { throw "Timed trial rehearsal failed ($LASTEXITCODE)" }
+# Only this disposable Windows VM rehearses a restrictive client policy.
+if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REF -cne 'refs/heads/lab/m649-trial') {
+    throw 'Disposable trial runner required'
+}
+function Invoke-LabWindowsShell {
+    # Do not inherit an execution policy from the workflow's pwsh process.
+    $inherited = $env:PSExecutionPolicyPreference
+    try {
+        $env:PSExecutionPolicyPreference = $null
+        $PSNativeCommandUseErrorActionPreference = $false
+        & "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -NonInteractive @args
+        if ($LASTEXITCODE -ne 0) {
+            if ('-File' -in $args) { throw "Timed trial rehearsal failed ($LASTEXITCODE)" }
+            throw "Trial shell failed ($LASTEXITCODE)"
+        }
+    } finally {
+        $env:PSExecutionPolicyPreference = $inherited
+    }
+}
+function Invoke-RestrictedTrial {
+    # Refuse to change any higher-priority scope, including CurrentUser.
+    Invoke-LabWindowsShell -Command 'if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1 -or
+        (Get-ExecutionPolicy -Scope MachinePolicy) -ne ''Undefined'' -or
+        (Get-ExecutionPolicy -Scope UserPolicy) -ne ''Undefined'' -or
+        (Get-ExecutionPolicy -Scope CurrentUser) -ne ''Undefined'' -or
+        (Get-ExecutionPolicy -Scope Process) -ne ''Undefined'') { exit 1 }'
+    $prior = Invoke-LabWindowsShell -Command 'Get-ExecutionPolicy -Scope LocalMachine'
+    if ($prior -isnot [string] -or $prior -cnotin @('Undefined','Restricted','AllSigned','RemoteSigned','Unrestricted','Bypass')) {
+        throw 'Unknown Windows policy'
+    }
+    try {
+        Invoke-LabWindowsShell -Command 'Set-ExecutionPolicy -Scope LocalMachine -ExecutionPolicy Restricted -Force -ErrorAction Stop'
+        Invoke-LabWindowsShell -Command 'if ((Get-ExecutionPolicy -Scope LocalMachine) -ne ''Restricted'' -or
+            (Get-ExecutionPolicy -Scope Process) -ne ''Undefined'' -or (Get-ExecutionPolicy) -ne ''Restricted'') { exit 1 }'
+        Write-Host 'Independent Windows PowerShell 5.1 verified Restricted. Only the lab driver uses RemoteSigned.'
+        Invoke-LabWindowsShell -ExecutionPolicy RemoteSigned -File "$PSScriptRoot/trial-lab.ps1"
+    } finally {
+        Invoke-LabWindowsShell -Command "Set-ExecutionPolicy -Scope LocalMachine -ExecutionPolicy $prior -Force -ErrorAction Stop"
+        if ((Invoke-LabWindowsShell -Command 'Get-ExecutionPolicy -Scope LocalMachine') -cne $prior) {
+            throw 'Windows policy not restored'
+        }
+    }
+}
+Invoke-RestrictedTrial
 Assert-Version '0.1.9'
 if ((Previous) -or (Service) -or (Get-FileHash $exe).Hash -cne $oldHash -or
     (Get-FileHash $config).Hash -cne $configHash -or (AclSnapshot) -cne $acl) { throw 'Trial restoration drift' }

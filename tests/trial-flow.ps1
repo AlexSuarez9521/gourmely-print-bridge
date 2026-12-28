@@ -16,7 +16,29 @@ function Reset {
     $script:plan=$null
 }
 function Get-TrialDesktop { Event 'capture'; [pscustomobject]@{Sid='cashier';Connected=$online;Hash='image'} }
-function Assert-LegacyIdle { Event 'idle'; if ($fail -eq 'busy') {throw 'busy'} }
+function Get-TrialQueueBaseline { [pscustomobject]@{Queue='Other';Id=7;Submitted='101'} }
+function Assert-LegacyIdle($Expected) {
+    Event 'idle'
+    if ($fail -eq 'busy' -or $fail -eq 'stuck') {throw 'busy'}
+    if (!$Expected -or $Expected[0].Id -ne 7) { throw 'Missing queue baseline' }
+}
+# The queue reader is a disposable child, never the spooler or the desktop.
+$reader=[pscustomobject]@{ExitCode=0; Hung=$false; Killed=$false; Disposed=$false}
+$reader | Add-Member ScriptMethod WaitForExit { param($ms) if ($ms -ne 8000) { throw 'No bound' }; !$this.Hung }
+$reader | Add-Member ScriptMethod Kill { $this.Killed=$true }
+$reader | Add-Member ScriptMethod Dispose { $this.Disposed=$true }
+function Start-TrialQueueReader { $script:reader }
+Check ((Wait-TrialPaper) -and $reader.Disposed -and !$reader.Killed)
+$reader.ExitCode=2
+Check (!(Wait-TrialPaper) -and !$reader.Killed)
+$reader.Hung=$true
+$reader.Disposed=$false
+Check (!(Wait-TrialPaper) -and $reader.Disposed -and $reader.Killed)
+function Wait-TrialPaper {
+    Event 'drain'
+    if ($fail -eq 'spooler') { throw 'Unavailable' }
+    return ($fail -ne 'stuck')
+}
 function Save-TrialHistory { Event 'backup'; if ($fail -eq 'backup') {throw 'backup'} }
 function Assert-TrialHistory([switch]$Restored,[switch]$Unchanged) {
     Event "history:$Restored"
@@ -42,7 +64,8 @@ function Open-TrialLaunchGate {
     $script:launch
 }
 $script:launch=$null
-function Stop-TrialDesktop($Desktop,$AcquireStop) {
+function Stop-TrialDesktop($Desktop,$AcquireStop,$Baseline) {
+    Check ($Baseline.Count -eq 1 -and $Baseline[0].Id -eq 7)
     $lock=& $AcquireStop
     try { Event 'stop'; if ($fail -eq 'stop') {throw 'stop'} } finally { $lock.Dispose() }
 }
@@ -140,6 +163,22 @@ Invoke-TrialReturn -Timer
 Check ((Test-TrialMark 'done') -and 'disarm' -in $events)
 Invoke-TrialReturn
 Check (@($events | Where-Object {$_ -eq 'restore'}).Count -eq 1)
+foreach ($failure in 'stuck','spooler') {
+    Reset
+    Invoke-TrialStep Install
+    Check ($plan.Jobs.Count -eq 1 -and $plan.Jobs[0].Id -eq 7)
+    Invoke-TrialStep Paper1
+    $script:fail=$failure
+    $script:now=$plan.Deadline
+    Invoke-TrialReturn -Timer
+    Check ($edition -eq 'legacy' -and (Test-TrialMark 'done') -and (Test-TrialMark 'paper1-unconfirmed'))
+    Check ($events.IndexOf('drain') -lt $events.IndexOf('remove') -and 'drain' -in $events)
+}
+Reset
+Invoke-TrialStep Install
+$script:fail='busy'
+Invoke-TrialReturn
+Check ($edition -eq 'legacy' -and 'drain' -notin $events)
 Reset
 Invoke-TrialStep Install
 $script:fail='restore'

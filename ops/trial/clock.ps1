@@ -3,7 +3,7 @@ function Get-ReturnIdentity {
     $id = [guid](Read-TrialPlan).Id
     $name = "GourmelyPrint-Trial-$($id.ToString('N'))"
     $exe = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
-    $arguments = '-NoProfile -NonInteractive -File "' + $PSScriptRoot + '\return.ps1" -Timer -KitHash ' + $KitHash.ToUpperInvariant()
+    $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $PSScriptRoot + '\return.ps1" -Timer -KitHash ' + $KitHash.ToUpperInvariant()
     [pscustomobject]@{Name=$name; Exe=$exe; Arguments=$arguments}
 }
 function Get-ReturnClock($identity) {

@@ -108,16 +108,35 @@ function Get-TrialDesktop {
     } catch { throw 'Trial desktop identity or health could not be verified.' }
 }
 
-function Assert-LegacyIdle {
+# Capture only stable spooler identity, never a document name, owner or contents.
+function Get-TrialQueueBaseline {
     $printers = @(Get-Printer -ErrorAction Stop)
     if (!$printers.Count) { throw 'No queues' }
     foreach ($item in $printers) {
-        if (!$item.Name -or @(Get-PrintJob -PrinterName $item.Name -ErrorAction Stop).Count) { throw 'Queue not idle' }
+        $queue = [string]$item.Name
+        if (!$queue) { throw 'Unknown queue' }
+        foreach ($job in @(Get-PrintJob -PrinterName $queue -ErrorAction Stop)) {
+            if ($queue.Trim() -in @('cocina','CAJA','tirilla 58')) { throw 'Active queue not idle' }
+            if ($job.SubmittedTime -isnot [datetime] -or $job.SubmittedTime -eq [datetime]::MinValue -or
+                [long]$job.Id -le 0) { throw 'Unknown job identity' }
+            [pscustomobject]@{ Queue=$queue; Id=[long]$job.Id; Submitted=[string]$job.SubmittedTime.ToUniversalTime().Ticks }
+        }
+    }
+}
+
+function Assert-LegacyIdle([object[]]$Expected=@()) {
+    $current = @(Get-TrialQueueBaseline)
+    if ($current.Count -ne $Expected.Count) { throw 'Queue inventory changed' }
+    foreach ($job in $current) {
+        $matchesFound = @($Expected | Where-Object {
+            $_.Queue -ceq $job.Queue -and $_.Id -eq $job.Id -and $_.Submitted -ceq $job.Submitted
+        })
+        if ($matchesFound.Count -ne 1) { throw 'Queue inventory changed' }
     }
 }
 
 function Stop-TrialDesktop {
-    [CmdletBinding()]param([Parameter(Mandatory)]$Desktop,[Parameter(Mandatory)][scriptblock]$AcquireStop)
+    [CmdletBinding()]param([Parameter(Mandatory)]$Desktop,[Parameter(Mandatory)][scriptblock]$AcquireStop,[object[]]$Baseline=@())
     try {
         $ErrorActionPreference = 'Stop'
         $pin = Get-Process -Id ([int]$Desktop.ProcessId) -ErrorAction Stop
@@ -128,19 +147,19 @@ function Stop-TrialDesktop {
             if ($live.Sid -cne $Desktop.Sid -or $live.Hash -ne $Desktop.Hash -or
                 $live.ProcessId -ne $Desktop.ProcessId -or $live.StartedUtcTicks -cne $Desktop.StartedUtcTicks -or
                 [string]$pin.StartTime.ToUniversalTime().Ticks -cne $live.StartedUtcTicks) { throw 'Changed worker' }
-            Assert-LegacyIdle
+            Assert-LegacyIdle $Baseline
             $lease = & $AcquireStop
             try {
                 if (!$lease) { throw 'Lease missing' }
                 # A job can arrive while acquiring the cutover lock.
-                Assert-LegacyIdle
+                Assert-LegacyIdle $Baseline
                 if ($pin.HasExited) { throw 'Exited' }
                 $pin.Kill()
                 if (!$pin.WaitForExit(10000)) { throw 'Timeout' }
             } finally { if ($lease) { $lease.Dispose() } }
         } finally { $pin.Dispose() }
         if ((Get-LegacyProcesses) -or (Get-LegacyListeners)) { throw 'Still running' }
-        Assert-LegacyIdle
+        Assert-LegacyIdle $Baseline
     } catch { throw 'Trial desktop did not reach a verified idle stop.' }
 }
 

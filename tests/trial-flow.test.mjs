@@ -21,8 +21,14 @@ test('fixed timer and operator entry points do not depend on credentials, networ
   assert.match(clock, /-LogonType ServiceAccount/);
   assert.doesNotMatch(clock, /-Force\b|-RunOnlyIfNetworkAvailable/);
   assert.doesNotMatch(read('return') + clock, /Send-TrialPaper|Invoke-TrialStep/);
+  const action = String.raw`$arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $PSScriptRoot + '\return.ps1" -Timer -KitHash ' + $KitHash.ToUpperInvariant()`;
+  assert.ok(clock.includes(action));
+  for (const file of ['channel', 'desktop', 'history']) {
+    assert.doesNotMatch(read(file), /ExecutionPolicy|Bypass/i);
+  }
   for (const file of ['trial','return','clock','flow','kit','stage']) {
-    assert.doesNotMatch(read(file), /[^\x00-\x7f]|ExecutionPolicy|Bypass|Restart-Computer|Invoke-WebRequest|https?:|localSecret|stationToken/i);
+    const body = file === 'clock' ? clock.replace(action, '') : read(file);
+    assert.doesNotMatch(body, /[^\x00-\x7f]|ExecutionPolicy|Bypass|Restart-Computer|Invoke-WebRequest|https?:|localSecret|stationToken/i);
   }
 });
 
@@ -45,12 +51,35 @@ test('the hosted rehearsal uses the same kit and verifies virtual output and an 
   for (const item of [hosted, read('ops/trial/stage.ps1')]) assert.ok(item.includes('$files = @(' + names + ')'));
   const launch = lab.indexOf('trial-lab.ps1');
   assert.ok(launch > lab.indexOf("Healthy '0.1.9' $true") && launch < lab.indexOf('$after = (Get-FileHash'));
+  const guard = lab.indexOf('Assert-LabRunner');
+  assert.ok(guard > 0 && guard < lab.indexOf('Set-ExecutionPolicy'));
+  assert.match(lab, /\$env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or \$env:GITHUB_REF -cne 'refs\/heads\/lab\/m649-trial'/);
+  assert.match(lab, /\$env:PSExecutionPolicyPreference = \$null[\s\S]+-NoProfile -NonInteractive @args[\s\S]+finally \{\s+\$env:PSExecutionPolicyPreference = \$inherited/);
+  for (const scope of ['Process', 'MachinePolicy', 'UserPolicy', 'CurrentUser']) {
+    assert.ok(lab.includes(`(Get-ExecutionPolicy -Scope ${scope}) -ne ''Undefined''`));
+  }
+  assert.doesNotMatch(lab, /Set-ExecutionPolicy (?!-Scope LocalMachine )/i);
+  assert.match(lab, /Set-ExecutionPolicy -Scope LocalMachine -ExecutionPolicy Restricted[\s\S]+Get-ExecutionPolicy\) -ne ''Restricted''[\s\S]+-ExecutionPolicy RemoteSigned -File "\$PSScriptRoot\/trial-lab.ps1"[\s\S]+finally \{\s+Invoke-LabWindowsShell -Command "Set-ExecutionPolicy -Scope LocalMachine -ExecutionPolicy \$prior/);
+  assert.doesNotMatch(lab, /-ExecutionPolicy Bypass/i);
   assert.ok(hosted.indexOf('github-hosted') > 0 && hosted.indexOf('github-hosted') < hosted.indexOf('Add-Printer'));
   assert.match(hosted, /-PrinterHostAddress 127\.0\.0\.1/);
   assert.match(hosted, /Send-TrialPaper -Number 1/);
   assert.doesNotMatch(hosted, /-Number 2|Stop-Process|Restart-Computer|ExecutionPolicy/);
   assert.match(hosted, /machine-restored/);
   assert.match(hosted, /-Step Install/);
+});
+
+test('the old job and the blocked CAJA probe survive the offline return in the disposable VM', () => {
+  const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const host = read('ops/msi/trial-lab.ps1');
+  assert.match(host, /-MethodName Pause/);
+  assert.match(host, /Add-HeldFixture 'M649-Old'[\s\S]*Save-TrialPlan[\s\S]*Start-ReturnClock[\s\S]*Invoke-TrialMsi install/);
+  assert.match(host, /Send-TrialPaper -Number 1[\s\S]*Add-HeldFixture 'CAJA'[\s\S]*machine-restored[\s\S]*paper1-unconfirmed/);
+  assert.match(host, /Assert-HeldFixture \$old[\s\S]*Assert-HeldFixture \$blocked/);
+  const flow = read('ops/trial/flow.ps1');
+  assert.match(flow, /WaitForExit\(8000\)/);
+  assert.doesNotMatch(flow.slice(flow.indexOf('function Invoke-TrialReturn')), /Assert-LegacyIdle/);
+  assert.doesNotMatch(host + flow + read('ops/trial/desktop.ps1'), /(?:Remove|Restart|Resume|Suspend)-PrintJob|Clear-Printer/i);
 });
 
 for (const probe of ['client', 'recovery']) {

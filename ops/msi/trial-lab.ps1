@@ -41,16 +41,46 @@ try { & "$root\trial.ps1" -Step Install -KitHash $KitHash -CheckedClosedAndIdle 
 catch { $refused=$_.Exception.Message -like 'Trial stopped: Trial desktop identity*' }
 if (!$refused -or (Test-TrialMark 'plan.json')) { throw 'Missing desktop refusal not proved' }
 Write-Host 'Real trial.ps1 refused a stopped desktop. Interactive cutover is NOT tested.'
+# VM-only. Both queues must point at this process's disposable listener.
+# Pause before submitting; do not cancel, resume or discard any job.
+function Add-HeldFixture([ValidateSet('M649-Old','CAJA')]$Name) {
+    $target = @(Get-CimInstance Win32_Printer -Filter "Name='$Name'")
+    $endpoint = Get-PrinterPort -Name $port
+    if ($target.Count -ne 1 -or $target[0].Shared -or $target[0].PortName -ne $port -or
+        $target[0].DriverName -ne $driver -or $endpoint.PrinterHostAddress -ne '127.0.0.1' -or
+        $endpoint.PortNumber -ne $receiver.LocalEndpoint.Port -or (Get-PrintJob -PrinterName $Name)) {
+        throw 'Unverified held fixture'
+    }
+    if ((Invoke-CimMethod -InputObject $target[0] -MethodName Pause).ReturnValue -ne 0) {
+        throw 'Failed to pause virtual queue'
+    }
+    $label = if ($Name -eq 'CAJA') { 'PRUEBA - NO PREPARAR 1' } else { 'PREEXISTING LAB FIXTURE' }
+    $label | Out-Printer -Name $Name
+    $rows = @(Get-PrintJob -PrinterName $Name)
+    if ($rows.Count -ne 1 -or $receiver.Pending()) { throw 'Virtual job not held' }
+    [pscustomobject]@{Queue=$Name;Id=$rows[0].Id;Submitted=$rows[0].SubmittedTime.ToUniversalTime().Ticks}
+}
+function Assert-HeldFixture($fixture) {
+    $jobs = @(Get-PrintJob -PrinterName $fixture.Queue)
+    if ($jobs.Count -ne 1 -or $jobs[0].Id -ne $fixture.Id -or
+        $jobs[0].SubmittedTime.ToUniversalTime().Ticks -ne $fixture.Submitted) { throw 'Fixture changed' }
+}
+
 $receiver=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
 $receiver.Start()
 $armed=$false
 try {
     $port='M649-Trial-Loopback'
     $driver='Generic / Text Only'
-    if (Get-Printer | Where-Object { $_.Name -in @('CAJA','cocina') }) { throw 'Expected unused queue names' }
+    if (Get-Printer | Where-Object { $_.Name -in @('CAJA','cocina','M649-Old') }) { throw 'Expected unused queue names' }
     Add-PrinterPort -Name $port -PrinterHostAddress 127.0.0.1 -PortNumber $receiver.LocalEndpoint.Port
     Add-Printer -Name 'CAJA' -DriverName $driver -PortName $port
     Add-Printer -Name 'cocina' -DriverName $driver -PortName 'FILE:'
+    Add-Printer -Name 'M649-Old' -DriverName $driver -PortName $port
+    $old = Add-HeldFixture 'M649-Old'
+    $baseline = @(Get-TrialQueueBaseline)
+    if ($baseline.Count -ne 1 -or $baseline[0].Queue -ne $old.Queue) { throw 'Old job not captured' }
+    Assert-LegacyIdle $baseline
     $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $img=Get-LegacyHash
     Assert-ReturnImage $img
@@ -61,8 +91,10 @@ try {
     $deadline=[datetime]::UtcNow.AddSeconds(130)
     Save-TrialPlan ([pscustomobject]@{
         Id=$id.ToString('D'); Desktop=@{Sid=$sid;ProcessId=0;Hash=$img}
+        Jobs=$baseline
         Boot='1'; Deadline=[string]$deadline.Ticks
     })
+    Assert-LegacyIdle (Read-TrialPlan).Jobs
     Start-ReturnClock
     $armed=$true
     Assert-TrialHistory -Restored -Unchanged
@@ -81,6 +113,8 @@ try {
     if ($virtual.PortName -ne $port -or $virtual.Shared -or $virtual.DriverName -ne $driver -or
         $binding.PrinterHostAddress -ne '127.0.0.1' -or $binding.PortNumber -ne $receiver.LocalEndpoint.Port -or
         $receiver.Pending() -or $deadline -lt [datetime]::UtcNow.AddSeconds(45)) { throw 'Unsafe virtual fixture' }
+    Assert-LegacyIdle (Read-TrialPlan).Jobs
+    Set-TrialMark 'paper1-start'
     if (!(Send-TrialPaper -Number 1 -TrialId $id)) { throw 'Synthetic WSS acknowledgement missing' }
     $accept=$receiver.AcceptTcpClientAsync()
     if (!$accept.Wait(25000)) { throw 'Missing virtual RAW output' }
@@ -97,6 +131,12 @@ try {
         throw 'Extra output or queue not empty'
     }
     Write-Host 'One numbered WSS ticket reached only the disposable loopback. Waiting for the SYSTEM clock.'
+    # The real virtual WSS delivery above is complete. Model a stuck copy in
+    # the spooler without a second submission to the service.
+    $blocked = Add-HeldFixture 'CAJA'
+    $rejected = $false
+    try { Assert-LegacyIdle $baseline } catch { $rejected = $_.Exception.Message -eq 'Active queue not idle' }
+    if (!$rejected) { throw 'Held active job did not block the next step' }
     while ([datetime]::UtcNow -lt $deadline.AddMinutes(3) -and !(Test-TrialMark 'machine-restored')) {
         Start-Sleep -Seconds 3
     }
@@ -104,6 +144,10 @@ try {
         (Get-TrialEdition) -ne 'legacy' -or (Get-LegacyHash) -ne $img -or $receiver.Pending()) {
         throw 'Unattended return not proved'
     }
+    if (!(Test-TrialMark 'paper1-unconfirmed')) { throw 'Missing stuck paper warning' }
+    Assert-HeldFixture $old
+    Assert-HeldFixture $blocked
+    Write-Host 'Old and paused CAJA jobs unchanged; return won and reported unconfirmed paper.'
     Assert-TrialHistory -Restored
     Assert-PreviousRestored
     Write-Host "Offline timer returned the MSI and identity. Seconds past deadline: $([int]([datetime]::UtcNow-$deadline).TotalSeconds)"

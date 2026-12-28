@@ -97,4 +97,38 @@ Check (Restore-TrialDesktop $original)
 Check ($starts -eq 1 -and $registrations -eq 1 -and $null -eq $task)
 $count=2; Reject { Restore-TrialDesktop $original }
 Check ($starts -eq 1)
+function Busy($action) {
+    try { & $action | Out-Null } catch { return }
+    throw "Expected busy at $($MyInvocation.ScriptLineNumber)"
+}
+$script:queue='Unused A'
+$script:jobId=4
+$script:submitted=[datetime]'2026-04-12T08:31:11Z'
+$script:extra=$false
+function Get-Printer {
+    [pscustomobject]@{Name=$script:queue}
+    [pscustomobject]@{Name='Unused B'}
+}
+function Get-PrintJob($PrinterName) {
+    if ($PrinterName -eq 'Unused B') { [pscustomobject]@{Id=7;SubmittedTime=$boot};return }
+    [pscustomobject]@{Id=$script:jobId;SubmittedTime=$script:submitted;DocumentName='PRIVATE'}
+    if ($script:extra) { [pscustomobject]@{Id=42;SubmittedTime=$boot} }
+}
+$snapshot=@(Get-TrialQueueBaseline)
+Check ($snapshot.Count -eq 2)
+$serialized = @{Jobs=$snapshot} | ConvertTo-Json -Depth 4
+Check ($serialized -notmatch 'PRIVATE|DocumentName')
+$accepted = ($serialized | ConvertFrom-Json).Jobs
+Assert-LegacyIdle $accepted
+$script:extra=$true; Busy { Assert-LegacyIdle $accepted }; $script:extra=$false
+$script:jobId++; Busy { Assert-LegacyIdle $accepted }; $script:jobId--
+$script:submitted=$submitted.AddSeconds(1); Busy { Assert-LegacyIdle $accepted }; $script:submitted=$submitted.AddSeconds(-1)
+$script:queue='Different'; Busy { Assert-LegacyIdle $accepted }
+foreach ($name in 'cocina','CaJa','TIRILLA 58') {
+    $script:queue=$name
+    Busy { Get-TrialQueueBaseline }
+}
+$script:queue='Unused A'
+$script:submitted=$null
+Busy { Get-TrialQueueBaseline }
 Write-Host 'Desktop probes passed'
