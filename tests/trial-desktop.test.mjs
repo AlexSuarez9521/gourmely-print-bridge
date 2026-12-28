@@ -59,27 +59,49 @@ test('the hosted scheduler readback drives viewer and cashier recovery to done w
   assert.match(testSource, /Simulated cashier and viewer: one request, verified twice, done/);
 });
 
-test('Windows task readback: an observed bare user is accepted, prior task execution is not', () => {
-  for (const result of [0x41303, 0]) {
-    const run = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', String.raw`
-      $ErrorActionPreference='Stop'
-      $account=@{Sid='S-1-5-21-9-8-7-1234';Account='VM\operator'}
-      $readback=@{
-        Principal=@{UserId='operator';LogonType='Interactive';RunLevel='Limited'}
-        Actions=@(@{Execute='C:\Program Files\GourmelyPrint Bridge\print-bridge.exe'
-          Arguments=$null;WorkingDirectory='C:\Program Files\GourmelyPrint Bridge'})
-        Triggers=$null;State='Ready'
-      }
-      $info=@{LastTaskResult=${result};LastRunTime=[datetime]'1999-11-30'}
-      & ./tests/trial-desktop.ps1 -Readback $readback -Info $info -Account $account
-    `], { cwd: new URL('../', import.meta.url), timeout: 15000, encoding: 'utf8' });
-    assert.ifError(run.error);
-    if (result === 0) {
-      assert.notEqual(run.status, 0);
-      assert.match(run.stderr, /Trial desktop return could not be verified/);
-    } else {
-      assert.equal(run.status, 0, run.stdout + run.stderr);
-      assert.match(run.stdout, /Simulated cashier and viewer: one request, verified twice, done/);
+function replayTask({ rid = 1234, user = 'operator', result = 0x41303, level = 'Limited' } = {}) {
+  const run = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', String.raw`
+    $ErrorActionPreference='Stop'
+    $account=@{Sid='S-1-5-21-9-8-7-${rid}';Account='VM\operator'}
+    $readback=@{
+      Principal=@{UserId='${user}';LogonType='Interactive';RunLevel='${level}'}
+      Actions=@(@{Execute='C:\Program Files\GourmelyPrint Bridge\print-bridge.exe'
+        Arguments=$null;WorkingDirectory='C:\Program Files\GourmelyPrint Bridge'})
+      Triggers=$null;State='Ready'
     }
-  }
+    $info=@{LastTaskResult=${result};LastRunTime=[datetime]'1999-11-30'}
+    $before=ConvertTo-Json @($account,$readback,$info) -Depth 5
+    & ./tests/trial-desktop.ps1 -Readback $readback -Info $info -Account $account
+    if ($before -cne (ConvertTo-Json @($account,$readback,$info) -Depth 5)) { throw 'Changed scheduler input' }
+  `], { cwd: new URL('../', import.meta.url), timeout: 15000, encoding: 'utf8' });
+  assert.ifError(run.error);
+  return run;
+}
+
+test('Windows task readback: an observed bare user is accepted, prior task execution is not', () => {
+  const ready = replayTask();
+  assert.equal(ready.status, 0, ready.stderr);
+  assert.match(ready.stdout, /Simulated cashier and viewer: one request, verified twice, done/);
+  const ran = replayTask({ result: 0 });
+  assert.notEqual(ran.status, 0);
+  assert.match(ran.stderr, /Trial desktop return could not be verified/);
+});
+
+for (const [rid, user] of [[500, 'operator'], [501, 'VM\\operator'], [500, 'S-1-5-21-9-8-7-500']]) {
+  test('the runner is not the simulated cashier: ' + user, () => {
+    const run = replayTask({ rid, user });
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.match(run.stdout, /Runner SID eligible as cashier \(mock token\): False/);
+    assert.match(run.stdout, /Simulated cashier and viewer: one request, verified twice, done/);
+    assert.doesNotMatch(run.stdout + run.stderr, /operator|S-1-5-/i);
+  });
+}
+
+test('the replay rejects an unrelated identity and preserves the scheduler privilege check', () => {
+  const foreign = replayTask({ user: 'OTHER\\operator' });
+  assert.notEqual(foreign.status, 0);
+  assert.match(foreign.stderr, /Unrecognized scheduler identity/);
+  const elevated = replayTask({ level: 'Highest' });
+  assert.notEqual(elevated.status, 0);
+  assert.match(elevated.stderr, /Trial desktop return could not be verified/);
 });

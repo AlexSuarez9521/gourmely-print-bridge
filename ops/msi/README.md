@@ -139,7 +139,11 @@ is best effort and never contains raw exception text. Do not distribute it.
 
 Both numbered CAJA probes advance eight lines before the cut. A hosted VM
 checks bytes, two unchanged unrelated jobs, a blocked CAJA job and scheduler
-readback. A second probe feeds that registration into the return path with
-a simulated signed-in user. An open viewer must block the launch. Closing it
-allows one launch request, and the next check must not request another.
+readback. The host checks ownership of the real task without starting it.
+The return simulation replays the action, restrictions, state and execution
+history. It maps the verified identity form (SID, qualified or translated
+name) to a fictitious cashier. The runner is not the cashier: the simulation
+also checks that the cashier guard rejects built-in accounts 500 and 501.
+An open viewer must block the launch. Closing it allows one launch request,
+and the next check must not request another.
 This does not exercise a real cashier token, desktop launch or physical output.

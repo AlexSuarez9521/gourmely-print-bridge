@@ -250,23 +250,38 @@ Busy { Get-TrialQueueBaseline }
 # VM, use the real task properties already validated by Get-OwnedLaunch.
 # The cashier, viewer, schedule/start, listener, health and storage stay fake.
 . "$PSScriptRoot/../ops/trial/flow.ps1"
+function Test-MockCashierSid($Value) {
+    try {
+        Assert-Cashier ([pscustomobject]@{Sid=$Value;ShellPid=$session.ShellPid})
+        return $true
+    } catch {
+        if ($_.Exception.Message -cne 'Session') { throw }
+        return $false
+    }
+}
+Check (Test-MockCashierSid $sid)
+Check (!(Test-MockCashierSid 'S-1-5-21-1-2-3-500'))
+Check (!(Test-MockCashierSid 'S-1-5-21-1-2-3-501'))
 if ($Readback) {
-    $sid=$Account.Sid
-    $session.Sid=$sid
-    $session.Account=$Account.Account
-    $original.Sid=$sid
-    $resolved=$sid
+    # Get-OwnedLaunch has verified the real task on the host. Replay its
+    # identity form, not the runner's privileges, in the synthetic session.
+    $observed=$Readback.Principal.UserId
+    if (!$observed -or !$Account.Sid -or !$Account.Account) { throw 'Missing scheduler identity' }
+    $mapped=if ($observed -eq $Account.Sid) { $sid }
+        elseif ($observed -eq $Account.Account) { $session.Account }
+        elseif ($observed -eq $Account.Account.Split('\')[-1]) { $session.Account.Split('\')[-1] }
+        else { throw 'Unrecognized scheduler identity' }
+    $fixturePrincipal=[pscustomobject]@{
+        UserId=$mapped;LogonType=$Readback.Principal.LogonType;RunLevel=$Readback.Principal.RunLevel
+    }
+    Write-Host "Runner SID eligible as cashier (mock token): $(Test-MockCashierSid $Account.Sid)"
     $taskResult=$Info.LastTaskResult
     $ranAt=$Info.LastRunTime
-    function Resolve-TrialAccountSid($Name) {
-        if ($Name -ne $session.Account.Split('\')[-1]) { throw 'Wrong account' }
-        $resolved
-    }
     function Register-ScheduledTask($TaskName,$Action,$Settings,$Principal,$Description) {
         $script:registrations++
         $script:task=[pscustomobject]@{
             TaskName=$TaskName;Description=$Description;Actions=$Readback.Actions
-            Principal=$Readback.Principal;Triggers=$Readback.Triggers;State=$Readback.State
+            Principal=$fixturePrincipal;Triggers=$Readback.Triggers;State=$Readback.State
         }
     }
 }
@@ -286,6 +301,9 @@ $count=1; $viewer=$true; $ticks=-200; $afterRegister=''; $trace=@()
 $starts=0; $registrations=0; $healthyChecks=0
 Reject { Invoke-TrialReturn -Timer }
 Check ($marks['machine-restored'] -and !$marks['done'] -and !$marks['disarmed'])
+if ($Readback) {
+    Write-Host "Viewer blocked: preflight=$('preflight' -in $trace) wait-listener=$('wait-listener' -in $trace) registrations=$registrations starts=$starts"
+}
 Check ($starts -eq 0 -and $registrations -eq 0 -and 'wait-listener' -in $trace)
 # The cashier closes the viewer during observation on the next clock tick.
 $ticks=0
