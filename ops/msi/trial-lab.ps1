@@ -41,9 +41,26 @@ try { & "$root\trial.ps1" -Step Install -KitHash $KitHash -CheckedClosedAndIdle 
 catch { $refused=$_.Exception.Message -like 'Trial stopped: Trial desktop identity*' }
 if (!$refused -or (Test-TrialMark 'plan.json')) { throw 'Missing desktop refusal not proved' }
 Write-Host 'Real trial.ps1 refused a stopped desktop. Interactive cutover is NOT tested.'
-# VM-only. Both queues must point at this process's disposable listener.
+# Read back the scheduler's actual representation, but never start the task.
+# Only this hosted fixture uses the runner identity, not a cashier session.
+$identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+$account=[pscustomobject]@{Sid=$identity.User.Value;Account=$identity.Name}
+$probe="GourmelyPrint-Readback-$([guid]::NewGuid().ToString('N'))"
+New-TrialDesktopTask $probe $account $exe
+try {
+    $entry=Get-OwnedLaunch $probe $account $exe
+    $info=Get-ScheduledTaskInfo -TaskName $probe -TaskPath '\'
+    $form=if ($entry.Principal.UserId -eq $account.Sid) { 'sid' } elseif ($entry.Principal.UserId -eq $account.Account) { 'qualified' } else { 'translated' }
+    Write-Host "Interactive readback: identity=$form state=$($entry.State) result=$($info.LastTaskResult)"
+    if ($entry.State -ne 'Ready' -or $info.LastTaskResult -ne 0x41303 -or
+        $info.LastRunTime -ge [datetime]'2000-01-01') { throw 'Unexpected never-run evidence' }
+} finally {
+    Unregister-ScheduledTask -TaskPath '\' -TaskName $probe -Confirm:$false -ErrorAction Stop
+}
+if (Get-OwnedLaunch $probe $account $exe) { throw 'Readback task retained' }
+# VM-only. Held queues must point at this process's disposable listener.
 # Pause before submitting; do not cancel, resume or discard any job.
-function Add-HeldFixture([ValidateSet('M649-Old','CAJA')]$Name) {
+function Add-HeldFixture([ValidateSet('M649-Old','M649-Old2','CAJA')]$Name) {
     $target = @(Get-CimInstance Win32_Printer -Filter "Name='$Name'")
     $endpoint = Get-PrinterPort -Name $port
     if ($target.Count -ne 1 -or $target[0].Shared -or $target[0].PortName -ne $port -or
@@ -72,14 +89,16 @@ $armed=$false
 try {
     $port='M649-Trial-Loopback'
     $driver='Generic / Text Only'
-    if (Get-Printer | Where-Object { $_.Name -in @('CAJA','cocina','M649-Old') }) { throw 'Expected unused queue names' }
+    if (Get-Printer | Where-Object { $_.Name -in @('CAJA','cocina','M649-Old','M649-Old2') }) { throw 'Expected unused queue names' }
     Add-PrinterPort -Name $port -PrinterHostAddress 127.0.0.1 -PortNumber $receiver.LocalEndpoint.Port
     Add-Printer -Name 'CAJA' -DriverName $driver -PortName $port
     Add-Printer -Name 'cocina' -DriverName $driver -PortName 'FILE:'
     Add-Printer -Name 'M649-Old' -DriverName $driver -PortName $port
+    Add-Printer -Name 'M649-Old2' -DriverName $driver -PortName $port
     $old = Add-HeldFixture 'M649-Old'
+    $old2 = Add-HeldFixture 'M649-Old2'
     $baseline = @(Get-TrialQueueBaseline)
-    if ($baseline.Count -ne 1 -or $baseline[0].Queue -ne $old.Queue) { throw 'Old job not captured' }
+    if ($baseline.Count -ne 2 -or $old.Queue -notin $baseline.Queue -or $old2.Queue -notin $baseline.Queue) { throw 'Old job not captured' }
     Assert-LegacyIdle $baseline
     $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $img=Get-LegacyHash
@@ -123,7 +142,7 @@ try {
         $client.ReceiveTimeout=10000
         $stream=[IO.MemoryStream]::new()
         $client.GetStream().CopyTo($stream)
-        $expected=[char]27 + '@PRUEBA - NO PREPARAR 1' + ("`n"*4) + [char]29 + 'V' + [char]1
+        $expected=[char]27 + '@PRUEBA - NO PREPARAR 1' + ("`n"*8) + [char]29 + 'V' + [char]1
         if ([Text.Encoding]::ASCII.GetString($stream.ToArray()) -cne $expected) { throw 'Unexpected RAW bytes' }
     } finally { $client.Dispose() }
     Start-Sleep -Seconds 5
@@ -145,7 +164,11 @@ try {
         throw 'Unattended return not proved'
     }
     if (!(Test-TrialMark 'paper1-unconfirmed')) { throw 'Missing stuck paper warning' }
+    $trace=Join-Path $root 'return.log'
+    Assert-PrivatePath $trace
+    if (!(Select-String -LiteralPath $trace -SimpleMatch 'machine line=0 hr=0' -Quiet)) { throw 'No protected machine return evidence' }
     Assert-HeldFixture $old
+    Assert-HeldFixture $old2
     Assert-HeldFixture $blocked
     Write-Host 'Old and paused CAJA jobs unchanged; return won and reported unconfirmed paper.'
     Assert-TrialHistory -Restored

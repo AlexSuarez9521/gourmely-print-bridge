@@ -1,5 +1,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$script:trace=@()
+function Write-TrialDiagnostic($Stage,$Failure) { $script:trace+=$Stage }
 function Check($ok) { if (!$ok) { throw "Failed line $($MyInvocation.ScriptLineNumber)" } }
 function Reject($code) {
     try { & $code | Out-Null } catch {
@@ -43,7 +45,10 @@ function Register-ScheduledTask($TaskName,$Action,$Settings,$Principal,$Descript
 function New-ScheduledTaskAction($Execute,$WorkingDirectory) { [pscustomobject]@{Execute=$Execute;WorkingDirectory=$WorkingDirectory;Arguments=$null} }
 function New-ScheduledTaskPrincipal($UserId,$LogonType,$RunLevel) { [pscustomobject]@{UserId=$UserId;LogonType=$LogonType;RunLevel=$RunLevel} }
 function New-ScheduledTaskSettingsSet { 'settings' }
-function Get-ScheduledTaskInfo { [pscustomobject]@{LastRunTime=[datetime]'1999-01-01'} }
+function Get-ScheduledTaskInfo { [pscustomobject]@{LastRunTime=[datetime]'1999-01-01';LastTaskResult=0x41303} }
+$script:request=$false
+function Test-TrialMark($name) { $script:request }
+function Set-TrialMark($name) { $script:request=$true }
 function Start-ScheduledTask { $script:starts++; $script:count=1 }
 function Unregister-ScheduledTask { $script:task=$null }
 $issues = $null
@@ -97,6 +102,90 @@ Check (Restore-TrialDesktop $original)
 Check ($starts -eq 1 -and $registrations -eq 1 -and $null -eq $task)
 $count=2; Reject { Restore-TrialDesktop $original }
 Check ($starts -eq 1)
+# The same task can read back with a bare user name. Resolve the actual SID;
+# a matching name alone is not evidence of ownership.
+$resolved=$sid
+$script:task=$null
+$script:starts=0
+$script:registrations=0
+$script:count=0
+$script:listener=12
+$script:ticks=0
+$script:afterRegister=''
+$script:taskResult=0x41303
+$script:ranAt=[datetime]'1999-11-30'
+$script:waitForListener=0
+$script:viewer=$false
+$script:request=$false
+$script:healthyChecks=0
+function Resolve-TrialAccountSid($Account) {
+    if ($Account -ne 'fixture') { throw 'Unexpected identity lookup' }
+    $resolved
+}
+function Get-ScheduledTaskInfo { [pscustomobject]@{LastRunTime=$script:ranAt;LastTaskResult=$script:taskResult} }
+function Get-LegacyStatus { $script:healthyChecks++; $health }
+function Start-Sleep {
+    $script:ticks++
+    if ($script:viewer -and $script:ticks -ge 3) { $script:count=0;$script:viewer=$false }
+    if ($script:waitForListener -gt 0) { $script:waitForListener-- }
+}
+function Get-NetTCPConnection {
+    if ($count -and !$script:viewer -and !$script:waitForListener) {
+        [pscustomobject]@{OwningProcess=$listener;LocalPort=8181;LocalAddress='127.0.0.1'}
+    }
+}
+function Register-ScheduledTask($TaskName,$Action,$Settings,$Principal,$Description) {
+    $script:registrations++
+    $Principal.UserId='fixture'
+    $script:task=[pscustomobject]@{TaskName=$TaskName;Actions=@($Action);Principal=$Principal;Description=$Description;Triggers=$null;State='Ready'}
+    if ($afterRegister -eq 'viewer') { $script:count=1; $script:viewer=$true }
+    if ($afterRegister -eq 'startup') { $script:count=1; $script:waitForListener=5 }
+}
+function Start-ScheduledTask {
+    if ($script:count) { throw 'Double launch' }
+    $script:starts++; $script:count=1; $script:waitForListener=12
+}
+function Test-TrialMark($name) { if ($name -ne 'desktop-requested') {throw 'Unexpected mark'}; $script:request }
+function Set-TrialMark($name) { if ($name -ne 'desktop-requested') {throw 'Unexpected mark'}; $script:request=$true }
+Check (Restore-TrialDesktop $original)
+Check ($starts -eq 1 -and $registrations -eq 1 -and !$task -and $request)
+# A different SID must never start, remove or accept that task.
+$count=0; $request=$false; $resolved='S-1-5-21-1-2-3-1999'
+Reject { Restore-TrialDesktop $original }
+Check ($starts -eq 1 -and $task -and !$request -and 'task-principal' -in $trace)
+# A healthy, offline desktop can win the race. The clock must accept that
+# exact user and remove only the verified, unused task. No second start.
+$resolved=$sid; $count=1; $beforeHealth=$healthyChecks
+Check (Restore-TrialDesktop $original)
+Check (!$task -and $starts -eq 1 -and $healthyChecks -ge $beforeHealth+4)
+# A transient, same-name viewer is not readiness. Wait for it to leave.
+$viewer=$true; $ticks=0
+Check (Restore-TrialDesktop $original)
+Check (!$task -and $starts -eq 2 -and !$viewer)
+# Startup can also win immediately after registration, before the port binds.
+$count=0; $request=$false; $afterRegister='startup'
+Check (Restore-TrialDesktop $original)
+Check (!$task -and $starts -eq 2 -and !$request)
+$count=0; $afterRegister=''; $taskResult=0; $ranAt=[datetime]::UtcNow
+Reject { Restore-TrialDesktop $original }
+Check ($task -and $starts -eq 2)
+$taskResult=0x41303; $ranAt=[datetime]'1999-11-30'; $request=$true
+Reject { Restore-TrialDesktop $original }
+Check ($task -and $starts -eq 2)
+$task=$null; $request=$false; $count=1; $listener=44
+Reject { Restore-TrialDesktop $original }
+Check ($starts -eq 2 -and $stops -eq 1)
+Check ('probe-listener' -in $trace)
+$listener=12
+# No listener and a persistent viewer must not trigger a second process.
+$viewer=$true; $ticks=-200
+Reject { Restore-TrialDesktop $original }
+Check (!$task -and $starts -eq 2 -and $stops -eq 1 -and 'wait-listener' -in $trace)
+$viewer=$false
+# A viewer arriving during preflight and then exiting must not cost a clock tick.
+$count=0; $ticks=0; $afterRegister='viewer'; $request=$false
+Check (Restore-TrialDesktop $original)
+Check ($starts -eq 3 -and !$task -and !$viewer -and $request)
 function Busy($action) {
     try { & $action | Out-Null } catch { return }
     throw "Expected busy at $($MyInvocation.ScriptLineNumber)"
@@ -120,6 +209,11 @@ $serialized = @{Jobs=$snapshot} | ConvertTo-Json -Depth 4
 Check ($serialized -notmatch 'PRIVATE|DocumentName')
 $accepted = ($serialized | ConvertFrom-Json).Jobs
 Assert-LegacyIdle $accepted
+# After reboot the enumeration order and local representation can change.
+[Array]::Reverse($accepted)
+$script:submitted=$submitted.ToLocalTime()
+Assert-LegacyIdle $accepted
+Check (@(Get-TrialQueueBaseline).Count -eq 2)
 $script:extra=$true; Busy { Assert-LegacyIdle $accepted }; $script:extra=$false
 $script:jobId++; Busy { Assert-LegacyIdle $accepted }; $script:jobId--
 $script:submitted=$submitted.AddSeconds(1); Busy { Assert-LegacyIdle $accepted }; $script:submitted=$submitted.AddSeconds(-1)

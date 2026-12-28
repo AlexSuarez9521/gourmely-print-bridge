@@ -62,6 +62,39 @@ function Assert-TrialInventory($Root,$Expected,$Phase) {
     }
 }
 
+# Never serialize exception messages, command lines, accounts, paths or health data.
+# A diagnostic error must not block restoration, even on a full disk.
+function Write-TrialDiagnostic([string]$Stage,$Failure=$null) {
+    try {
+        $ErrorActionPreference='Stop'
+        if ($Stage -notin @('probe-session','probe-process','probe-owner','probe-image','probe-listener',
+            'probe-health','probe-stable','task-read','task-principal','task-register','task-info','task-start',
+            'task-cleanup','already-requested','wait-listener','wait-process','wait-signin','preflight',
+            'health','verify-again','machine','history','verified','clock')) { return }
+        Assert-PrivatePath $PSScriptRoot
+        $path=Join-Path $PSScriptRoot 'return.log'
+        if (![IO.File]::Exists($path)) {
+            [IO.File]::Open($path,'CreateNew','Write','None').Dispose()
+            Protect-TrialFile $path
+        }
+        Assert-PrivatePath $path
+        $line=0; $hr=0
+        if ($Failure -is [Management.Automation.ErrorRecord]) {
+            $line=[int]$Failure.InvocationInfo.ScriptLineNumber
+            $hr=[int]$Failure.Exception.HResult
+        }
+        $row=[datetime]::UtcNow.ToString('o') + " $Stage line=$line hr=$hr" + [Environment]::NewLine
+        $bytes=[Text.Encoding]::ASCII.GetBytes($row)
+        $stream=[IO.File]::Open($path,'Open','Write','Read')
+        try {
+            if ($stream.Length + $bytes.Length -gt 65536) { return }
+            $stream.Position=$stream.Length
+            $stream.Write($bytes,0,$bytes.Length)
+            $stream.Flush($true)
+        } finally { $stream.Dispose() }
+    } catch { return }
+}
+
 function Test-TrialMark($name) { Test-Path -LiteralPath (Join-Path $PSScriptRoot $name) -PathType Leaf }
 function Set-TrialMark($name) {
     $path=Join-Path $PSScriptRoot $name

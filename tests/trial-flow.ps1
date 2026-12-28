@@ -1,6 +1,7 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . "$PSScriptRoot/../ops/trial/flow.ps1"
+function Write-TrialDiagnostic($Stage,$Failure) { }
 function Check($condition) { if (!$condition) { throw "Failed: line $($MyInvocation.ScriptLineNumber)" } }
 function Reject($action) { try { & $action } catch { return }; throw "Did not reject at line $($MyInvocation.ScriptLineNumber)" }
 function Event($name) { $script:events += $name }

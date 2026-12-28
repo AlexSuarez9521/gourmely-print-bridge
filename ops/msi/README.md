@@ -38,3 +38,26 @@ update test. See [the separate ticket rehearsal](../service-lab.md).
 References: [WiX major upgrades](https://docs.firegiant.com/wix3/howtos/updates/major_upgrade/),
 [service registration and recovery](https://docs.firegiant.com/wix3/howtos/general/install_windows_service/),
 [process detection](https://docs.firegiant.com/wix3/xsd/util/closeapplication/).
+
+### Supervised return (trial kit only)
+
+After sign-in, close the read-only service status dialog. A process name is
+not proof that the desktop is printing. The clock keeps checking for the
+original limited session, pinned image, sole loopback listener, pairing and
+healthy ledgers, even offline. It gives logon startup priority. It can request
+one interactive start, never an elevated launch. A persistent viewer or an
+ambiguous owner blocks launch; do not kill processes or repeat paper.
+
+Inspect `return.log` inside the protected trial directory as an administrator.
+Each record has UTC time, a fixed stage, source line and numeric HRESULT
+(zeroes for milestones). Use the matching staged script, not another build.
+`machine` is only disk recovery; `wait-signin`, `wait-process` or
+`wait-listener` are not success. `task-principal` means identity could not
+be confirmed; `task-start` with line 0 means a request, not readiness.
+`probe-*` identifies a failed check. Check for `done` and clock removal
+separately; confirm relay connectivity when back online. This bounded log
+is best effort and never contains raw exception text. Do not distribute it.
+
+Both numbered CAJA probes advance eight lines before the cut. A hosted VM
+checks bytes, two unchanged unrelated jobs, a blocked CAJA job and scheduler
+readback only. It cannot prove physical output or interactive login.

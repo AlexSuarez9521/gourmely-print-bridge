@@ -75,25 +75,31 @@ function Get-TrialDesktop {
     [CmdletBinding()]param()
     try {
         $ErrorActionPreference = 'Stop'
+        $stage='probe-session'
         Assert-NoPrintService
         $cashier = Get-CashierShell
         Assert-Cashier $cashier
         $exe = 'C:\Program Files\GourmelyPrint Bridge\print-bridge.exe'
+        $stage='probe-process'
         $rows = @(Get-LegacyProcesses)
         if ($rows.Count -ne 1 -or $rows[0].SessionId -ne $cashier.Id -or $rows[0].ExecutablePath -ne $exe) { throw 'Process' }
         $id = [int]$rows[0].ProcessId
         $pin = Get-Process -Id $id -ErrorAction Stop
         try {
             $null = $pin.Handle
+            $stage='probe-owner'
             $who = Invoke-CimMethod -InputObject $rows[0] -MethodName GetOwnerSid -ErrorAction Stop
             if ($who.ReturnValue -ne 0 -or $who.Sid -cne $cashier.Sid -or $pin.Path -ne $exe) { throw 'Owner' }
             Assert-LimitedDesktop $id
+            $stage='probe-image'
             $hash = Get-LegacyHash
             if ($hash -notmatch '^[a-f0-9]{64}$') { throw 'Image' }
             foreach ($sample in 1,2) {
+                $stage='probe-listener'
                 $listeners = @(Get-LegacyListeners)
                 if ($listeners.Count -ne 1 -or $listeners[0].LocalAddress -ne '127.0.0.1' -or
                     $listeners[0].OwningProcess -ne $id -or $pin.HasExited) { throw 'Listener' }
+                $stage='probe-health'
                 $status = Get-LegacyStatus
                 if ($status.ok -isnot [bool] -or !$status.ok -or $status.version -cne '0.1.9' -or
                     $status.configuration_security -or $status.relay.paired -isnot [bool] -or !$status.relay.paired -or
@@ -101,11 +107,12 @@ function Get-TrialDesktop {
                     $status.local_print_intents.ok -isnot [bool] -or !$status.local_print_intents.ok) { throw 'Health' }
                 if ($sample -eq 1) { Start-Sleep -Milliseconds 400 }
             }
+            $stage='probe-stable'
             if ($pin.HasExited -or @(Get-LegacyProcesses).Count -ne 1) { throw 'Unstable process' }
             [pscustomobject]@{Sid=[string]$who.Sid; ProcessId=$id; Hash=$hash; Connected=$status.relay.connected
                 StartedUtcTicks=[string]$pin.StartTime.ToUniversalTime().Ticks}
         } finally { $pin.Dispose() }
-    } catch { throw 'Trial desktop identity or health could not be verified.' }
+    } catch { Write-TrialDiagnostic $stage $_; throw 'Trial desktop identity or health could not be verified.' }
 }
 
 # Capture only stable spooler identity, never a document name, owner or contents.
@@ -163,6 +170,10 @@ function Stop-TrialDesktop {
     } catch { throw 'Trial desktop did not reach a verified idle stop.' }
 }
 
+function Resolve-TrialAccountSid([string]$Account) {
+    ([Security.Principal.NTAccount]::new($Account)).Translate([Security.Principal.SecurityIdentifier]).Value
+}
+
 function Get-OwnedLaunch($Name,$Cashier,$Exe) {
     $found = @(Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object TaskName -eq $Name)
     if (!$found.Count) { return }
@@ -170,13 +181,61 @@ function Get-OwnedLaunch($Name,$Cashier,$Exe) {
     if ($found.Count -ne 1 -or $entry.Description -cne "GourmelyPrint one-shot $Name" -or
         $entry.Triggers -or @($entry.Actions).Count -ne 1 -or $entry.Actions[0].Execute -ne $Exe -or
         $entry.Actions[0].Arguments -or $entry.Actions[0].WorkingDirectory -ne 'C:\Program Files\GourmelyPrint Bridge' -or
-        $entry.Principal.UserId -notin @($Cashier.Sid,$Cashier.Account) -or
         $entry.Principal.LogonType -ne 'Interactive' -or $entry.Principal.RunLevel -ne 'Limited') { throw 'Unowned task' }
+    # Scheduler may return an unqualified account. Never trust the name alone.
+    $user = $entry.Principal.UserId
+    if ($user -notin @($Cashier.Sid,$Cashier.Account)) {
+        try {
+            if (!$user -or $user -ne $Cashier.Account.Split('\')[-1] -or
+                (Resolve-TrialAccountSid $user) -cne $Cashier.Sid) { throw 'Principal mismatch' }
+        } catch { Write-TrialDiagnostic 'task-principal' $_; throw }
+    }
     return $entry
+}
+
+function New-TrialDesktopTask($Name,$Cashier,$Exe) {
+    $action = New-ScheduledTaskAction -Execute $Exe -WorkingDirectory 'C:\Program Files\GourmelyPrint Bridge'
+    $principal = New-ScheduledTaskPrincipal -UserId $Cashier.Sid -LogonType Interactive -RunLevel Limited
+    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    Register-ScheduledTask -TaskName $Name -TaskPath '\' -Description "GourmelyPrint one-shot $Name" -Action $action -Principal $principal -Settings $settings | Out-Null
+}
+
+function Request-TrialDesktop($Name,$Cashier,$Exe,$Desktop) {
+    $stage='task-read'
+    try {
+        if (Test-TrialMark 'desktop-requested') { Write-TrialDiagnostic 'already-requested'; return }
+        if (!(Get-OwnedLaunch $Name $Cashier $Exe)) {
+            $stage='task-register'
+            New-TrialDesktopTask $Name $Cashier $Exe
+        }
+        $stage='task-read'
+        $owned = Get-OwnedLaunch $Name $Cashier $Exe
+        if (!$owned) { throw 'Missing task' }
+        if ($owned.State -ne 'Ready') { Write-TrialDiagnostic 'task-info'; return }
+        $stage='task-info'
+        $info = Get-ScheduledTaskInfo -TaskName $Name -TaskPath '\' -ErrorAction Stop
+        if ($info.LastTaskResult -ne 0x41303 -or $info.LastRunTime -ge [datetime]'2000-01-01') {
+            Write-TrialDiagnostic 'already-requested'
+            return
+        }
+        $stage='preflight'
+        Assert-NoPrintService
+        $current = Get-CashierShell
+        Assert-Cashier $current
+        if ($current.Sid -cne $Cashier.Sid -or $current.Id -ne $Cashier.Id -or
+            $current.ShellPid -ne $Cashier.ShellPid -or (Get-LegacyHash) -ne $Desktop.Hash) { throw 'Preflight changed' }
+        # A logon start during registration wins; observe it instead of racing it.
+        if ((Get-LegacyListeners) -or (Get-LegacyProcesses)) { return 'observe' }
+        $stage='task-start'
+        Start-ScheduledTask -TaskName $Name -TaskPath '\' -ErrorAction Stop
+        Set-TrialMark 'desktop-requested'
+        Write-TrialDiagnostic 'task-start'
+    } catch { Write-TrialDiagnostic $stage $_; throw }
 }
 
 function Restore-TrialDesktop {
     [CmdletBinding()]param([Parameter(Mandatory)]$Desktop)
+    $stage='preflight'
     try {
         $ErrorActionPreference = 'Stop'
         Assert-NoPrintService
@@ -185,49 +244,53 @@ function Restore-TrialDesktop {
         $cashier = Get-CashierShell
         if (!$cashier) {
             if ((Get-LegacyProcesses) -or (Get-LegacyListeners)) { throw 'Unknown session owner' }
+            Write-TrialDiagnostic 'wait-signin'
             return $false
         }
         Assert-Cashier $cashier
         if ($cashier.Sid -cne $Desktop.Sid) { throw 'Wrong user' }
         $exe = 'C:\Program Files\GourmelyPrint Bridge\print-bridge.exe'
         $name = "GourmelyPrint-Trial019-$($Desktop.Hash.Substring(0,20))-$([int]$Desktop.ProcessId)"
-        $owned = Get-OwnedLaunch $name $cashier $exe
-        if (!(Get-LegacyProcesses)) {
-            # Let the existing HKCU startup entry win. Never launch through
-            # this elevated process and never arm an independent logon trigger.
-            Start-Sleep -Seconds 8
-            if (!(Get-LegacyProcesses)) {
-                if (!$owned) {
-                    $action = New-ScheduledTaskAction -Execute $exe -WorkingDirectory 'C:\Program Files\GourmelyPrint Bridge'
-                    $principal = New-ScheduledTaskPrincipal -UserId $cashier.Sid -LogonType Interactive -RunLevel Limited
-                    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-                    Register-ScheduledTask -TaskName $name -TaskPath '\' -Description "GourmelyPrint one-shot $name" -Action $action -Principal $principal -Settings $settings | Out-Null
-                    $owned = Get-OwnedLaunch $name $cashier $exe
+        # The return gate serializes the operator and clock. Neither a same-name
+        # viewer nor a Start request proves the pinned desktop is serving.
+        $timer=[Diagnostics.Stopwatch]::StartNew()
+        $empty=0; $requested=$false; $healthy=$null
+        for ($i=0; $i -lt 50 -and $timer.Elapsed.TotalSeconds -lt 25; $i++) {
+            if ($i) { Start-Sleep -Milliseconds 500 }
+            $stage='wait-process'
+            $processes=@(Get-LegacyProcesses)
+            $listeners=@(Get-LegacyListeners)
+            if ($processes.Count -gt 1 -or $listeners.Count -gt 1) { throw 'Ambiguous desktop' }
+            if (!$processes.Count -and !$listeners.Count) {
+                $empty++
+                if ($empty -ge 2 -and !$requested) {
+                    $result = Request-TrialDesktop $name $cashier $exe $Desktop
+                    $requested = $result -ne 'observe'
+                    $empty=0
                 }
-                if (!$owned) { throw 'Missing task' }
-                if ($owned.State -eq 'Ready') {
-                    $last = (Get-ScheduledTaskInfo -TaskName $name -TaskPath '\').LastRunTime
-                    if ($last -ge [datetime]'2000-01-01') { throw 'Already attempted' }
-                    Assert-NoPrintService
-                    $current = Get-CashierShell
-                    Assert-Cashier $current
-                    if ($current.Sid -cne $cashier.Sid -or $current.Id -ne $cashier.Id -or
-                        (Get-LegacyHash) -ne $Desktop.Hash -or (Get-LegacyListeners)) { throw 'Preflight changed' }
-                    if (!(Get-LegacyProcesses)) { Start-ScheduledTask -TaskName $name -TaskPath '\' }
-                }
-                for ($i=0; $i -lt 30 -and !(Get-LegacyProcesses); $i++) { Start-Sleep -Milliseconds 500 }
-                Start-Sleep -Seconds 3
+                continue
             }
+            $empty=0
+            $stage='wait-listener'
+            if (!$listeners.Count -or !$processes.Count) { continue }
+            $stage='health'
+            try { $healthy=Get-TrialDesktop } catch { continue }
+            break
         }
-        $healthy = Get-TrialDesktop
-        if ($healthy.Hash -ne $Desktop.Hash -or $healthy.Sid -cne $Desktop.Sid) { throw 'Recovery mismatch' }
+        if (!$healthy -or $healthy.Hash -ne $Desktop.Hash -or $healthy.Sid -cne $Desktop.Sid) { throw 'Recovery mismatch' }
+        $stage='task-read'
         if (Get-OwnedLaunch $name $cashier $exe) {
-            Unregister-ScheduledTask -TaskPath '\' -TaskName $name -Confirm:$false
+            $stage='task-cleanup'
+            Unregister-ScheduledTask -TaskPath '\' -TaskName $name -Confirm:$false -ErrorAction Stop
             if (Get-OwnedLaunch $name $cashier $exe) { throw 'Cleanup' }
+            $stage='verify-again'
             $after = Get-TrialDesktop
             if ($after.ProcessId -ne $healthy.ProcessId -or $after.StartedUtcTicks -cne $healthy.StartedUtcTicks -or
                 $after.Hash -ne $Desktop.Hash -or $after.Sid -cne $Desktop.Sid) { throw 'Process changed' }
         }
         return $true
-    } catch { throw 'Trial desktop return could not be verified.' }
+    } catch {
+        Write-TrialDiagnostic $stage $_
+        throw 'Trial desktop return could not be verified.'
+    }
 }

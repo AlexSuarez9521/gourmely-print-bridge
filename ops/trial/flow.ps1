@@ -174,13 +174,15 @@ function Invoke-TrialReturn([switch]$Timer) {
         Assert-TrialHistory -Restored
         if ((Get-LegacyHash) -ne $record.Desktop.Hash) { throw 'Unexpected desktop image.' }
         Set-TrialMark 'machine-restored'
+        Write-TrialDiagnostic 'machine'
         if (!(Restore-TrialDesktop -Desktop $record.Desktop)) {
             Write-Host '0.1.9 restored on disk. Waiting for the original user to sign in.'
             return
         }
-        Assert-TrialHistory -Restored
+        try { Assert-TrialHistory -Restored } catch { Write-TrialDiagnostic 'history' $_; throw }
         Set-TrialMark 'done'
-        Stop-ReturnClock
+        Write-TrialDiagnostic 'verified'
+        try { Stop-ReturnClock } catch { Write-TrialDiagnostic 'clock' $_; throw }
         Write-Host '0.1.9 running as the original user. Check relay separately when online.'
     } finally { $gate.Dispose() }
 }

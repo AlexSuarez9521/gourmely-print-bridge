@@ -44,6 +44,7 @@ test('timer verifies offline settings and a real acknowledgement before cutover,
 test('the hosted rehearsal uses the same kit and verifies virtual output and an offline timer return before upload', () => {
   const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   const hosted = read('ops/msi/trial-lab.ps1');
+  assert.ok(hosted.includes(`'@PRUEBA - NO PREPARAR 1' + ("\`n"*8)`));
   const lab = read('ops/msi/lab.ps1');
   const kit = read('ops/trial/kit.ps1');
   const names = kit.match(/^ +\$files = @\((.*)\)$/m)?.[1];
@@ -73,6 +74,10 @@ test('the old job and the blocked CAJA probe survive the offline return in the d
   const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   const host = read('ops/msi/trial-lab.ps1');
   assert.match(host, /-MethodName Pause/);
+  assert.match(host, /Add-HeldFixture 'M649-Old2'[\s\S]+Assert-HeldFixture \$old2/);
+  assert.match(host, /New-TrialDesktopTask[\s\S]*Get-OwnedLaunch[\s\S]*0x41303[\s\S]*Unregister-ScheduledTask/);
+  assert.doesNotMatch(host, /Start-ScheduledTask|Request-TrialDesktop/);
+  assert.match(host, /Assert-PrivatePath \$trace[\s\S]+machine line=0 hr=0/);
   assert.match(host, /Add-HeldFixture 'M649-Old'[\s\S]*Save-TrialPlan[\s\S]*Start-ReturnClock[\s\S]*Invoke-TrialMsi install/);
   assert.match(host, /Send-TrialPaper -Number 1[\s\S]*Add-HeldFixture 'CAJA'[\s\S]*machine-restored[\s\S]*paper1-unconfirmed/);
   assert.match(host, /Assert-HeldFixture \$old[\s\S]*Assert-HeldFixture \$blocked/);
