@@ -5,3 +5,6 @@
 
 # Keep shell scripts LF so they run on the Linux CI runners.
 *.sh text eol=lf
+
+# The hosted and operator copies must have identical SHA-256 digests.
+ops/trial/*.ps1 text eol=lf

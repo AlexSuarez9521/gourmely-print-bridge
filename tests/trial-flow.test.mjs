@@ -72,3 +72,25 @@ test('a failed digest cannot leave an executable kit at the live destination', (
   assert.ok(publish > src.indexOf('inventory.sha256'));
   assert.ok(publish < src.indexOf('. "$live\\kit.ps1"'));
 });
+
+test('staging and plan bind the owner and check it before publishing', () => {
+  const read = file => readFileSync(new URL('../ops/trial/' + file + '.ps1',import.meta.url),'utf8').replace(/\r\n/g,'\n');
+  const stage = read('stage');
+  const kit = read('kit');
+  const afterHash = stage.slice(stage.indexOf("throw 'Untrusted kit."), stage.indexOf('[IO.Directory]::Move'));
+  assert.match(afterHash, /\$files \+ @\('inventory\.sha256'\)[\s\S]+Protect-TrialFile[\s\S]+Assert-TrialInventory/);
+  assert.match(kit, /Protect-TrialFile \(Join-Path \$PSScriptRoot 'plan\.tmp'\)\s+\[IO.File\]::Move/);
+  assert.match(kit, /O:BAD:P\(A;;FA;;;SY\)\(A;;FA;;;BA\)/);
+  const r = spawnSync('pwsh', ['-NoProfile','-NonInteractive','-File','tests/trial-permissions.ps1'], {
+    cwd: new URL('../', import.meta.url), timeout: 10000, encoding: 'utf8',
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /Verified owner readback/);
+});
+
+test('hosted kit identifies the exact scripts used without publishing the fixture', () => {
+  const attrs = readFileSync(new URL('../.gitattributes',import.meta.url),'utf8');
+  assert.match(attrs, /^ops\/trial\/\*\.ps1 text eol=lf\r?$/m);
+  const host = readFileSync(new URL('../ops/msi/trial-lab.ps1',import.meta.url),'utf8');
+  assert.match(host, /if \(\$file -like '\*\.ps1'\) \{ Write-Host "Kit SHA256 \$file \$hash" \}/);
+});

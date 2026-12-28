@@ -16,6 +16,20 @@ function Assert-PrivatePath([string]$Path) {
         ($item.PSIsContainer -and !$acl.AreAccessRulesProtected)) { throw 'Missing protected access.' }
 }
 
+# Only for new files in the exclusive staging or plan directory. The owner
+# of a new file comes from the creating token, not the parent directory.
+function New-TrialFileAcl {
+    $private=[Security.AccessControl.FileSecurity]::new()
+    $private.SetSecurityDescriptorSddlForm('O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)')
+    return $private
+}
+function Protect-TrialFile([string]$Path) {
+    $item=Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected kit file.' }
+    Set-Acl -LiteralPath $Path -AclObject (New-TrialFileAcl) -ErrorAction Stop
+    Assert-PrivatePath $Path
+}
+
 function Assert-TrialKit([string]$Expected, [ValidateSet('install','remove','restore')][string]$Phase='install') {
     if ($PSScriptRoot -ne 'C:\Program Files\GourmelyPrint Trial' -or $PSVersionTable.PSEdition -ne 'Desktop' -or
         ![Environment]::Is64BitProcess -or $Expected -notmatch '^[a-fA-F0-9]{64}$') { throw 'Use only the staged kit.' }
@@ -64,6 +78,7 @@ function Save-TrialPlan($value) {
         $file.Write($bytes,0,$bytes.Length)
         $file.Flush($true)
     } finally { $file.Dispose() }
+    Protect-TrialFile (Join-Path $PSScriptRoot 'plan.tmp')
     [IO.File]::Move((Join-Path $PSScriptRoot 'plan.tmp'),(Join-Path $PSScriptRoot 'plan.json'))
 }
 function Read-TrialPlan {

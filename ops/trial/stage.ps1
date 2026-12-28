@@ -31,6 +31,14 @@ try {
     if ($sum -ne $KitHash) { throw 'Untrusted kit. Nothing installed.' }
 } finally { $sha.Dispose() }
 [IO.File]::WriteAllLines((Join-Path $dst 'inventory.sha256'),[string[]]$hashes,[Text.Encoding]::ASCII)
+# The staged helpers now match the independent digest; pin each new owner
+# and read back the entire protected set before publishing the live path.
+. "$dst\kit.ps1"
+Assert-PrivatePath $dst
+foreach ($file in ($files + @('inventory.sha256'))) {
+    Protect-TrialFile (Join-Path $dst $file)
+}
+Assert-TrialInventory $dst $KitHash install
 # Same protected parent, no replacement. Failed staging never publishes a helper.
 [IO.Directory]::Move($dst,$live)
 . "$live\kit.ps1"

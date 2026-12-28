@@ -18,7 +18,9 @@ $legacyHash=(Get-FileHash (Join-Path $env:RUNNER_TEMP 'legacy.msi')).Hash
 $hashes=foreach ($file in $files) {
     $src=if ($file -in @('legacy.msi','service.msi','legacy-image.sha256')) { $env:RUNNER_TEMP } else { "$PSScriptRoot\..\trial" }
     Copy-Item -LiteralPath (Join-Path $src $file) -Destination $seed
-    (Get-FileHash -LiteralPath (Join-Path $src $file)).Hash
+    $hash=(Get-FileHash -LiteralPath (Join-Path $seed $file)).Hash
+    if ($file -like '*.ps1') { Write-Host "Kit SHA256 $file $hash" }
+    $hash
 }
 $sha=[Security.Cryptography.SHA256]::Create()
 try { $KitHash=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes(($hashes -join '')))).Replace('-','') }
