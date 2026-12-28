@@ -3,8 +3,13 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
+// Compare source lines, never rewrite the files that WiX or Windows consumes.
+function readContract(path) {
+  return readFileSync(new URL(`../${path}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+}
+
 test('isolated hosted MSI build from the pinned Tauri release, never a publication', () => {
-  const yaml = readFileSync(new URL('../.github/workflows/service-msi.yml', import.meta.url), 'utf8');
+  const yaml = readContract('.github/workflows/service-msi.yml');
   assert.match(yaml, /branches: \[lab\/m649-trial\]/);
   assert.match(yaml, /permissions:\s+contents: read\s+jobs:/);
   assert.match(yaml, /runs-on: windows-latest/);
@@ -35,7 +40,7 @@ test('MSI lab refuses before touching this computer, even if launched outside CI
 });
 
 test('block outbound legacy update checks only after hosted guard, before install', () => {
-  const lab = readFileSync(new URL('../ops/msi/lab.ps1', import.meta.url), 'utf8');
+  const lab = readContract('ops/msi/lab.ps1');
   const guard = lab.indexOf('Assert-LabRunner');
   const rule = lab.indexOf('New-NetFirewallRule');
   assert.ok(guard >= 0 && guard < rule && rule < lab.indexOf('Transaction service'));
@@ -44,7 +49,7 @@ test('block outbound legacy update checks only after hosted guard, before instal
 
 
 test('the real WiX template is linked before compiling either Rust application', () => {
-  const yaml = readFileSync(new URL('../.github/workflows/service-msi.yml', import.meta.url), 'utf8');
+  const yaml = readContract('.github/workflows/service-msi.yml');
   const probe = yaml.indexOf('npm run tauri -- bundle --bundles msi');
   const lookup = yaml.indexOf("Resolve-LabWix (Join-Path $env:LOCALAPPDATA 'tauri')");
   const packages = [...yaml.matchAll(/\.\/ops\/msi\/build\.ps1/g)].map(m => m.index);
@@ -57,13 +62,13 @@ test('the real WiX template is linked before compiling either Rust application',
 });
 
 test('the Windows compiler gets names relative to the same working directory as the probe', () => {
-  const yaml = readFileSync(new URL('../.github/workflows/service-msi.yml', import.meta.url), 'utf8');
+  const yaml = readContract('.github/workflows/service-msi.yml');
   assert.match(yaml, /Push-Location \$probeBin[\s\S]+Set-Content -LiteralPath 'Probe.cs'[\s\S]+\/out:print-bridge\.exe Probe\.cs\s+\$stub = \(Get-Item -LiteralPath 'print-bridge\.exe'\).FullName\s+Pop-Location/);
   assert.doesNotMatch(yaml, /\$probe\/Probe\.cs/);
 });
 
 test('only the tested MSI and its checksum leave a green disposable lab', () => {
-  const workflow = readFileSync(new URL('../.github/workflows/service-msi.yml', import.meta.url), 'utf8');
+  const workflow = readContract('.github/workflows/service-msi.yml');
   const guard = workflow.indexOf('Assert-LabRunner');
   assert.ok(guard > 0 && guard < workflow.indexOf('Start-Service Spooler'));
   assert.match(workflow, /hosted_windows_queue -- --ignored --exact[\s\S]+1 passed/);
@@ -75,11 +80,16 @@ test('only the tested MSI and its checksum leave a green disposable lab', () => 
     '${{', 'runner.temp', '}}/service.msi', '${{', 'runner.temp', '}}/SHA256SUMS',
   ]);
   assert.match(workflow, /hosted_windows_queue -- --ignored --exact/);
-  const script = readFileSync(new URL('../ops/msi/lab.ps1', import.meta.url), 'utf8');
+  const script = readContract('ops/msi/lab.ps1');
   assert.ok(script.indexOf('/printers/access') > script.indexOf("Healthy '0.2.0' $true"));
   assert.match(script, /curl.exe --http1.1/);
   assert.match(script, /\/printers\/access/);
-  assert.ok(script.indexOf('Get-FileHash $serviceMsi') < script.indexOf('\nTransaction service\n'));
-  assert.ok(script.lastIndexOf('Get-FileHash $serviceMsi') > script.lastIndexOf("Healthy '0.1.9'"));
+  const firstHash = script.indexOf('Get-FileHash $serviceMsi');
+  const install = script.indexOf('\nTransaction service\n');
+  const restored = script.lastIndexOf("Healthy '0.1.9'");
+  const lastHash = script.lastIndexOf('Get-FileHash $serviceMsi');
+  assert.ok(firstHash >= 0 && firstHash < install && install < restored && restored < lastHash);
+  assert.ok(lastHash < script.indexOf("Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'SHA256SUMS')"));
+  assert.match(workflow, /if-no-files-found: error/);
   assert.doesNotMatch(script, /StartDoc|WritePrinter|Out-Printer/);
 });
