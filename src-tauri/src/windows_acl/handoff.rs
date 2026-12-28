@@ -1,3 +1,5 @@
+#[cfg(windows)]
+use crate::update_trace::Stage;
 use std::io;
 
 #[cfg(test)]
@@ -397,8 +399,10 @@ pub(crate) fn transfer(restore: bool, allow_new: bool) -> io::Result<()> {
 
 #[cfg(windows)]
 fn check_update_dir(key: &winreg::RegKey, path: &std::path::Path) -> io::Result<std::fs::File> {
-    let dir = pin(path, true)?;
-    let expected: String = key.get_value("UpdateDirectory")?;
+    let dir = pin(path, true).inspect_err(|e| Stage::Pin.failed(e))?;
+    let expected: String = key
+        .get_value("UpdateDirectory")
+        .inspect_err(|e| Stage::Marker.failed(e))?;
     if directory_id(&dir)? != expected
         || super::managed_user_sid(path)?.as_deref() != Some(&service_sid()?)
     {
@@ -411,15 +415,31 @@ fn check_update_dir(key: &winreg::RegKey, path: &std::path::Path) -> io::Result<
 pub(crate) fn station_for_update() -> Option<String> {
     // The engine has already verified the directory and currently owns the
     // ledgers. Polling must not re-run startup ACL repair on those files.
-    let dir = machine_dir().ok()?;
-    let service = service_sid().ok()?;
+    let dir = machine_dir()
+        .inspect_err(|e| Stage::Folder.failed(e))
+        .ok()?;
+    let service = service_sid()
+        .inspect_err(|e| Stage::Permissions.failed(e))
+        .ok()?;
     let config = dir.join("config.json");
     for path in [&dir, &config] {
-        if !super::exists_or_error(path).ok()? || super::managed_user_sid(path).ok()?? != service {
+        if !super::exists_or_error(path)
+            .inspect_err(|e| Stage::Permissions.failed(e))
+            .ok()?
+            || super::managed_user_sid(path)
+                .inspect_err(|e| Stage::Permissions.failed(e))
+                .ok()?
+                .as_deref()
+                != Some(service.as_str())
+        {
+            Stage::Permissions.mark();
             return None;
         }
     }
-    crate::config::read_for_service(&config).ok()?.station_id
+    crate::config::read_for_service(&config)
+        .inspect_err(|e| Stage::Config.failed(e))
+        .ok()?
+        .station_id
 }
 
 #[cfg(all(windows, not(debug_assertions)))]
@@ -428,11 +448,15 @@ pub(crate) fn update_dir() -> io::Result<(std::path::PathBuf, std::fs::File)> {
         enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY},
         RegKey,
     };
-    let key = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(
-        r"SOFTWARE\GourmelyPrint\Migration",
-        KEY_READ | KEY_WOW64_64KEY,
-    )?;
-    let path = machine_dir()?.with_file_name("GourmelyPrint.Updates");
+    let key = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(
+            r"SOFTWARE\GourmelyPrint\Migration",
+            KEY_READ | KEY_WOW64_64KEY,
+        )
+        .inspect_err(|e| Stage::Registry.failed(e))?;
+    let path = machine_dir()
+        .inspect_err(|e| Stage::Folder.failed(e))?
+        .with_file_name("GourmelyPrint.Updates");
     let handle = check_update_dir(&key, &path)?;
     Ok((path, handle))
 }

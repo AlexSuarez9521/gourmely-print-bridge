@@ -39,6 +39,18 @@ test('only the session-zero supervisor runs the update loop and gates the worker
   assert.match(engine, /#\[cfg\(feature = "service-lab"\)\]\s+if option_env!\("GOURMELY_LAB_FAIL"\)/);
 });
 
+test('updater failures expose only lab stage codes and independently sampled readiness', () => {
+  const lab = readFileSync(new URL('ops/update-lab.ps1', cwd), 'utf8');
+  const trace = readFileSync(new URL('src-tauri/src/update_trace.rs', cwd), 'utf8');
+  const checks = readFileSync(new URL('ops/update-lab-checks.ps1', cwd), 'utf8');
+  assert.match(lab, /while \(\$timer\.Elapsed\.TotalSeconds -lt 90\)[^]*Get-LabProgress \$version \$sequence[^]*Get-LabStages[^]*throw "Timeout waiting for \$version at sequence \$sequence/);
+  assert.match(trace, /#\[cfg\(all\(windows, feature = "service-lab", not\(test\)\)\)\]\s*fn publish/);
+  assert.doesNotMatch(trace, /format!|eprintln!|println!|Command::|std::fs/);
+  const ids = [...trace.matchAll(/^\s+\w+ = (6\d{3}),/gm)].map(found => found[1]);
+  assert.ok(ids.length >= 10 && new Set(ids).size === ids.length);
+  for (const id of ids) assert.ok(checks.includes(id + "='"), 'Missing lab decoder: ' + id);
+});
+
 function invoke(path) {
   const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', path], {
     cwd, encoding: 'utf8', timeout: 20000,

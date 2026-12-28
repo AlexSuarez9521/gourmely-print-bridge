@@ -52,6 +52,8 @@ pub mod tls_material;
 pub mod tray;
 pub mod update_feed;
 pub mod update_policy;
+#[cfg(any(test, windows))]
+mod update_trace;
 #[cfg(windows)]
 pub mod windows_acl;
 #[cfg(any(test, all(windows, not(debug_assertions))))]

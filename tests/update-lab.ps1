@@ -41,12 +41,63 @@ Reject { Assert-Engine 81 81 81 81 }
 # Extract the functions from the hosted file so this probe cannot drift to a copy.
 $tree = [Management.Automation.Language.Parser]::ParseFile(
     (Resolve-Path 'ops/update-lab.ps1').Path, [ref]$null, [ref]$issues)
-foreach ($fn in 'Signer','Write-LabSignature','Prepare-Feed') {
+foreach ($fn in 'Signer','Write-LabSignature','Prepare-Feed','Get-LabProgress','Get-LabStages') {
     $definition = $tree.Find({param($node)
         $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $fn
     }, $false)
     if ($definition) { . ([scriptblock]::Create($definition.Extent.Text)) }
 }
+function Test-LabDiagnostics {
+    # Only fixed stages and bounded numeric codes may reach the hosted log.
+    $leak = 'do-not-log-this-fixture'
+    $event = [pscustomobject]@{ProviderName='GourmelyUpdaterLab';Id=6491;Task=5;Message=$leak}
+    if ((Format-LabStage $event) -cne 'registry-open:5') { throw 'Missing service error' }
+    $event.ProviderName = $leak
+    if (Format-LabStage $event) { throw 'Unexpected provider accepted' }
+    $event.ProviderName = 'GourmelyUpdaterLab'
+    $event.Id = 142
+    if (Format-LabStage $event) { throw 'Unexpected event accepted' }
+    $event.Id = 6490
+    $event.Task = $leak
+    if (Format-LabStage $event) { throw 'Unexpected category accepted' }
+
+    $probe = @{ record=$null; worker=0; listening=$false; fail=$false }
+    function Read-Record { if ($probe.fail) { throw $leak }; $probe.record }
+    function Get-HealthyEngine { if ($probe.fail) { throw $leak }; $probe.worker }
+    function Get-NetTCPConnection {
+        if ($probe.fail) { throw $leak }
+        if ($probe.listening) { [pscustomobject]@{ LocalPort=8181; LocalAddress='127.0.0.1' } }
+    }
+    function Service { if ($probe.fail) { throw $leak }; [pscustomobject]@{State='Running'; ProcessId=18} }
+    function Get-WinEvent {
+        if ($probe.fail) { throw $leak }
+        [pscustomobject]@{ProviderName='GourmelyUpdaterLab';Id=6501;Task=5;Message=$leak}
+        [pscustomobject]@{ProviderName='GourmelyUpdaterLab';Id=6501;Task=5;Message=$leak}
+        [pscustomobject]@{ProviderName=$leak;Id=6490;Task=0;Message=$leak}
+        [pscustomobject]@{ProviderName='GourmelyUpdaterLab';Id=6490;Task=$null;Message=$leak}
+    }
+    $traceStart = Get-Date
+    $supervisor = 18
+    $digests = @{1='HASH'}
+    function Expect-Diagnostic($expected) {
+        $observed = Get-LabProgress '0.2.0' 1
+        if ($observed -cne $expected) { throw 'Timeout evidence was incorrect' }
+    }
+    Expect-Diagnostic 'supervisor=True listener=False health=False record=False heartbeat=False floor=False'
+    $probe.record = '{"last_alive":1,"feed":null,"active":null}' | ConvertFrom-Json
+    $probe.worker = 23
+    $probe.listening = $true
+    Expect-Diagnostic 'supervisor=True listener=True health=True record=True heartbeat=True floor=False'
+    $probe.record.feed = @(1L,$leak)
+    Expect-Diagnostic 'supervisor=True listener=True health=True record=True heartbeat=True floor=False'
+    $probe.record.feed = @(1L,'HASH')
+    Expect-Diagnostic 'supervisor=True listener=True health=True record=True heartbeat=True floor=True'
+    if ((Get-LabStages) -cne 'heartbeat-write:5,supervisor-start:0') { throw 'Event selection failed' }
+    $probe.fail = $true
+    Expect-Diagnostic 'supervisor=unknown listener=unknown health=unknown record=unknown heartbeat=unknown floor=unknown'
+    if ((Get-LabStages) -cne 'unavailable') { throw 'Unexpected event error disclosure' }
+}
+Test-LabDiagnostics
 $names = @('TAURI_SIGNING_PRIVATE_KEY','TAURI_SIGNING_PRIVATE_KEY_PATH','TAURI_SIGNING_PRIVATE_KEY_PASSWORD','GOURMELY_LAB_FAIL')
 foreach ($name in $names) { Set-Item -LiteralPath "Env:$name" -Value 'synthetic' }
 Clear-LabSignerEnvironment

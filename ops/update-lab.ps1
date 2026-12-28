@@ -104,6 +104,40 @@ function Get-HealthyEngine($version) {
     return $workers[0].ProcessId
 }
 
+# A timeout is still a failure, even when a late sample looks healthy.
+# Take independent samples without dumping exceptions or report contents.
+function Get-LabProgress($version, $sequence) {
+    $manager = $listener = $healthy = $exists = $heartbeat = $floor = 'unknown'
+    try {
+        $svc = Service
+        $manager = $svc.State -eq 'Running' -and $svc.ProcessId -eq $supervisor
+    } catch {}
+    try {
+        $listener = @(Get-NetTCPConnection -State Listen -ErrorAction Stop |
+            Where-Object { $_.LocalPort -eq 8181 -and $_.LocalAddress -eq '127.0.0.1' }).Count -eq 1
+    } catch {}
+    try { $healthy = [bool](Get-HealthyEngine $version) } catch {}
+    try {
+        $record = Read-Record
+        $exists = $null -ne $record
+        $heartbeat = $exists -and $record.last_alive -is [long] -and $record.last_alive -gt 0
+        $floor = $exists -and $record.feed -is [array] -and $record.feed.Count -eq 2 -and
+            $record.feed[0] -is [long] -and $record.feed[0] -eq $sequence -and
+            $record.feed[1] -ceq $digests[$sequence]
+    } catch {}
+    return "supervisor=$manager listener=$listener health=$healthy record=$exists heartbeat=$heartbeat floor=$floor"
+}
+
+function Get-LabStages {
+    try {
+        $events = @(Get-WinEvent -FilterHashtable @{LogName='Application'; Id=(6490..6509); StartTime=$traceStart} -ErrorAction Stop |
+            Where-Object ProviderName -CEQ 'GourmelyUpdaterLab' |
+            ForEach-Object { Format-LabStage $_ } | Select-Object -Unique)
+        if ($events.Count) { return $events -join ',' }
+    } catch {}
+    return 'unavailable'
+}
+
 function Wait-Active($version, $sequence, $blocked, $previous = 0) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while ($timer.Elapsed.TotalSeconds -lt 90) {
@@ -118,6 +152,8 @@ function Wait-Active($version, $sequence, $blocked, $previous = 0) {
         Write-Host "Sequence $sequence healthy $version (PID $worker), observed in $($timer.ElapsedMilliseconds) ms"
         return $worker
     }
+    Write-Host "Timeout sample: $(Get-LabProgress $version $sequence)"
+    Write-Host "Observed lab stages since startup (newest first; 0=no OS code): $(Get-LabStages)"
     throw "Timeout waiting for $version at sequence $sequence"
 }
 
@@ -194,6 +230,7 @@ Private-Directory $feed
 & icacls.exe $feed /grant "$($account):(OI)(CI)RX" | Out-Null
 $script:digests = @{}
 Prepare-Feed 1 $null
+$traceStart = Get-Date
 Start-Service GourmelyPrint
 $supervisor = (Service).ProcessId
 $initial = Wait-Active '0.2.0' 1 $null
