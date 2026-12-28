@@ -131,7 +131,10 @@ function Stop-TrialDesktop {
             Assert-LegacyIdle
             $lease = & $AcquireStop
             try {
-                if (!$lease -or $pin.HasExited) { throw 'Exited' }
+                if (!$lease) { throw 'Lease missing' }
+                # A job can arrive while acquiring the cutover lock.
+                Assert-LegacyIdle
+                if ($pin.HasExited) { throw 'Exited' }
                 $pin.Kill()
                 if (!$pin.WaitForExit(10000)) { throw 'Timeout' }
             } finally { if ($lease) { $lease.Dispose() } }

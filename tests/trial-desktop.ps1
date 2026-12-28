@@ -69,6 +69,10 @@ $process.StartTime=$boot.AddSeconds(1); Reject { Stop-TrialDesktop $original -Ac
 $queues=0; Reject { Stop-TrialDesktop $original -AcquireStop { [IO.MemoryStream]::new() } }; $queues=1
 $jobs=1; Reject { Stop-TrialDesktop $original -AcquireStop { [IO.MemoryStream]::new() } }; $jobs=0
 Reject { Stop-TrialDesktop $original -AcquireStop { throw 'Late clock' } }
+$lease=[IO.MemoryStream]::new()
+Reject { Stop-TrialDesktop $original -AcquireStop { $script:jobs=1; $lease } }
+Check (!$lease.CanWrite -and $stops -eq 0)
+$script:jobs=0
 Check ($stops -eq 0)
 Stop-TrialDesktop $original -AcquireStop { [IO.MemoryStream]::new() }
 Check ($stops -eq 1)
