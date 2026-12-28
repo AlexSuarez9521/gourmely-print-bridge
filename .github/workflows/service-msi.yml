@@ -1,7 +1,7 @@
 name: Windows service MSI rehearsal
 on:
   push:
-    branches: [feat/m649-service-020]
+    branches: [lab/m649-trial]
 
 permissions:
   contents: read
@@ -31,9 +31,13 @@ jobs:
         run: node --test tests/service-msi.test.mjs
       - name: Build stock 0.1.9 and service MSI, exercise Windows handle sharing
         shell: pwsh
+        env:
+          LAB_ENVIRONMENT: ${{ runner.environment }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
+          . ./candidate/ops/lab-handover.ps1
+          Assert-LabRunner ([Environment]::GetEnvironmentVariables()) $IsWindows
           . ./candidate/ops/msi/checks.ps1
           # Install nothing. Let Tauri fetch its pinned WiX toolset and
           # check the service template against an isolated, inert PE.
@@ -74,9 +78,30 @@ jobs:
           Pop-Location
           ./ops/msi/build.ps1 -Wix $wix -Exe "$env:CARGO_TARGET_DIR/release/print-bridge.exe" -OutputDirectory $env:RUNNER_TEMP
           cargo test --release --locked --manifest-path src-tauri/Cargo.toml --lib windows_acl::handoff::tests
+          Start-Service Spooler
+          $driver = 'Generic / Text Only'
+          if (!(Get-PrinterDriver -Name $driver -ErrorAction SilentlyContinue)) { Add-PrinterDriver -Name $driver }
+          Add-Printer -Name 'M649-Access-Lab' -DriverName $driver -PortName 'FILE:'
+          $env:GOURMELYPRINT_HOSTED_PRINTER_TEST = '1'
+          $native = cargo test --release --locked --manifest-path src-tauri/Cargo.toml --lib server::printer_access::tests::hosted_windows_queue -- --ignored --exact
+          $native | Write-Host
+          if ($LASTEXITCODE -or !($native -match 'test result: ok. 1 passed; 0 failed;')) {
+            throw 'The Windows queue test must actually pass'
+          }
       - name: Clean install, busy refusal, upgrade and timed return
         shell: pwsh
         working-directory: candidate
         env:
           LAB_ENVIRONMENT: ${{ runner.environment }}
         run: ./ops/msi/lab.ps1
+
+      - name: Preserve the exact service package after rollback
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: service-msi
+          if-no-files-found: error
+          retention-days: 2
+          path: |
+            ${{ runner.temp }}/service.msi
+            ${{ runner.temp }}/SHA256SUMS

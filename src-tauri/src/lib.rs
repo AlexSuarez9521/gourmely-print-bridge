@@ -321,7 +321,7 @@ pub fn run() {
             // bridge, with no rebuild and no new MSI. The embedded pair stays
             // as the safety net — see `tls_material` for why that ordering,
             // and for what happens when the file on disk is corrupt.
-            tauri::async_runtime::spawn(serve_wss(settings, server_relay));
+            tauri::async_runtime::spawn(serve_wss(settings, server_relay, false));
 
             Ok(())
         })
@@ -330,7 +330,7 @@ pub fn run() {
 }
 
 // Isolate certificate and listener failures from the outbound relay.
-async fn serve_wss(settings: config::SettingsStore, relay: relay::RelayHandle) {
+async fn serve_wss(settings: config::SettingsStore, relay: relay::RelayHandle, service: bool) {
     let tls = match tls_material::resolve(CERT_PEM, KEY_PEM) {
         Ok(tls) => tls,
         Err(error) => {
@@ -339,7 +339,7 @@ async fn serve_wss(settings: config::SettingsStore, relay: relay::RelayHandle) {
         }
     };
     tracing::info!(source = tls.source, "TLS material resolved");
-    if let Err(e) = server::serve(&tls.cert, &tls.key, settings, Some(relay)).await {
+    if let Err(e) = server::serve_mode(&tls.cert, &tls.key, settings, Some(relay), service).await {
         tracing::error!("server exited: {e}");
     }
 }

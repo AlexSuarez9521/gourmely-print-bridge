@@ -54,7 +54,7 @@ Reject { Assert-LabRunner @{} $true }
 Write-Host 'MSI probes passed'
 
 # Use only synthetic files and mock the metadata reader, not the lookup.
-function Get-LabFileVersion($Path) { return '3.14.1.8722' }
+function Get-LabFileVersion($Path) { return '3.14.8722.0' }
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 $one = Join-Path $fixture 'cache-a'
 $two = Join-Path $fixture 'cache-b'
@@ -67,9 +67,11 @@ try {
         [IO.File]::WriteAllText((Join-Path $one $item), '')
     }
     Check ((Resolve-LabWix $fixture) -ceq $one)
+    function Get-LabFileVersion($Path) { return '3.14.1.8722' }
+    Reject { Resolve-LabWix $fixture }
     function Get-LabFileVersion($Path) { return '3.11.0.0' }
     Reject { Resolve-LabWix $fixture }
-    function Get-LabFileVersion($Path) { return '3.14.1.8722' }
+    function Get-LabFileVersion($Path) { return '3.14.8722.0' }
     Copy-Item $one $two -Recurse
     Reject { Resolve-LabWix $fixture }
 } finally {

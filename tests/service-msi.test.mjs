@@ -5,14 +5,14 @@ import test from 'node:test';
 
 test('isolated hosted MSI build from the pinned Tauri release, never a publication', () => {
   const yaml = readFileSync(new URL('../.github/workflows/service-msi.yml', import.meta.url), 'utf8');
-  assert.match(yaml, /branches: \[feat\/m649-service-020\]/);
+  assert.match(yaml, /branches: \[lab\/m649-trial\]/);
   assert.match(yaml, /permissions:\s+contents: read\s+jobs:/);
   assert.match(yaml, /runs-on: windows-latest/);
   assert.match(yaml, /75b4cb1270b13888224152e144671a5d64987a14/);
   assert.match(yaml, /npm run tauri -- build --bundles msi/);
   assert.match(yaml, /--lib windows_acl::handoff::tests/);
   assert.equal(yaml.match(/persist-credentials: false/g)?.length, 2);
-  assert.doesNotMatch(yaml, /secrets|upload-artifact|self-hosted|workflow_dispatch/i);
+  assert.doesNotMatch(yaml, /secrets|self-hosted|workflow_dispatch/i);
 });
 
 test('MSI service identity, order, rollback, lab guard and failure probes', () => {
@@ -60,4 +60,26 @@ test('the Windows compiler gets names relative to the same working directory as 
   const yaml = readFileSync(new URL('../.github/workflows/service-msi.yml', import.meta.url), 'utf8');
   assert.match(yaml, /Push-Location \$probeBin[\s\S]+Set-Content -LiteralPath 'Probe.cs'[\s\S]+\/out:print-bridge\.exe Probe\.cs\s+\$stub = \(Get-Item -LiteralPath 'print-bridge\.exe'\).FullName\s+Pop-Location/);
   assert.doesNotMatch(yaml, /\$probe\/Probe\.cs/);
+});
+
+test('only the tested MSI and its checksum leave a green disposable lab', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/service-msi.yml', import.meta.url), 'utf8');
+  const guard = workflow.indexOf('Assert-LabRunner');
+  assert.ok(guard > 0 && guard < workflow.indexOf('Start-Service Spooler'));
+  assert.match(workflow, /hosted_windows_queue -- --ignored --exact[\s\S]+1 passed/);
+  const upload = workflow.indexOf('uses: actions/upload-artifact@');
+  assert.ok(upload > workflow.indexOf('run: ./ops/msi/lab.ps1'));
+  assert.match(workflow, /if: success\(\)\s+uses: actions\/upload-artifact/);
+  assert.equal(workflow.match(/uses: actions\/upload-artifact/g)?.length, 1);
+  assert.deepEqual(workflow.slice(upload).split('path: |')[1].trim().split(/\s+/), [
+    '${{', 'runner.temp', '}}/service.msi', '${{', 'runner.temp', '}}/SHA256SUMS',
+  ]);
+  assert.match(workflow, /hosted_windows_queue -- --ignored --exact/);
+  const script = readFileSync(new URL('../ops/msi/lab.ps1', import.meta.url), 'utf8');
+  assert.ok(script.indexOf('/printers/access') > script.indexOf("Healthy '0.2.0' $true"));
+  assert.match(script, /curl.exe --http1.1/);
+  assert.match(script, /\/printers\/access/);
+  assert.ok(script.indexOf('Get-FileHash $serviceMsi') < script.indexOf('\nTransaction service\n'));
+  assert.ok(script.lastIndexOf('Get-FileHash $serviceMsi') > script.lastIndexOf("Healthy '0.1.9'"));
+  assert.doesNotMatch(script, /StartDoc|WritePrinter|Out-Printer/);
 });

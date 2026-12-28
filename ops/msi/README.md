@@ -3,10 +3,11 @@
 The workflow checks the real service template before either Rust build. It
 uses Tauri's bundle-only command with a throwaway stub in a separate target.
 Only one candle.exe may exist under %LOCALAPPDATA%/tauri, with its linker
-and extension. Both tools must be 3.14.1.8722. The stub MSI stays in that
+and extension. Both tools must have FileVersion 3.14.8722.0 (the banner differs). The stub MSI stays in that
 scratch directory and is never installed. A separate build produces the two
-real packages, then runs the handover tests. It does not change the
-release workflow, sign or upload an installer. The portable contract tests
+real packages, then runs the handover tests. Only after a successful return does CI upload the tested service.msi
+and SHA256SUMS, without keys, tickets, logs or station files. It does not
+sign or publish a release. The portable contract tests
 are `node --test tests/service-msi.test.mjs`.
 
 `build.ps1 -Wix <tools-directory> -Exe <release-print-bridge.exe> -OutputDirectory <existing-directory>`

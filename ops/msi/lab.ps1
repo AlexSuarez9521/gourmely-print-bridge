@@ -5,6 +5,9 @@ Set-StrictMode -Version Latest
 Assert-LabRunner ([Environment]::GetEnvironmentVariables()) $IsWindows
 . "$PSScriptRoot/checks.ps1"
 
+$serviceMsi = Join-Path $env:RUNNER_TEMP 'service.msi'
+$tried = (Get-FileHash $serviceMsi -Algorithm SHA256).Hash
+Write-Host "MSI SHA256 before first install: $tried"
 $exe = Join-Path $env:ProgramFiles 'GourmelyPrint Bridge\print-bridge.exe'
 $data = Join-Path $env:ProgramData 'GourmelyPrint'
 $config = Join-Path $data 'config.json'
@@ -136,6 +139,22 @@ if (!$legacy.WaitForExit(10000)) { throw 'Legacy did not exit' }
 Transaction service
 if ((Previous) -cne $sid) { throw 'No exact rollback principal' }
 Healthy '0.2.0' $true | Out-Null
+# The guarded service owns 8181. Send only the synthetic key to the
+# loopback address through stdin; no proxy, redirect or command-line token.
+$secret = (Get-Content -Raw -LiteralPath $config | ConvertFrom-Json).localSecret
+if ($secret -cnotmatch '^[A-Za-z0-9_-]{32,100}$') { throw 'Missing migrated station secret' }
+$endpoint = 'localhost.gourmelyhub.busticco.com:8181'
+$reply = "Authorization: Bearer $secret" | curl.exe --http1.1 --silent --fail --max-time 25 --noproxy '*' `
+    --resolve "${endpoint}:127.0.0.1" --request POST --header '@-' "https://$endpoint/printers/access"
+$secret = $null
+if ($LASTEXITCODE) { throw 'Access check failed' }
+$queue = 'M649-Access-Lab'
+$opened = @(($reply | ConvertFrom-Json).printers | Where-Object name -ceq $queue)
+if ($opened.Count -ne 1 -or $opened[0].canOpen -isnot [bool] -or !$opened[0].canOpen -or
+    $null -ne $opened[0].error -or (Get-PrintJob -PrinterName $queue)) {
+    throw 'No positive read-only queue proof'
+}
+Write-Host 'Service opened the virtual queue; no print jobs.'
 $timer = [Diagnostics.Stopwatch]::StartNew()
 Transaction service -Remove
 Assert-Absent
@@ -147,3 +166,7 @@ Healthy '0.1.9' $true | Out-Null
 Write-Host "MSI removal through healthy 0.1.9: $($timer.ElapsedMilliseconds) ms. Reboot and physical printing NOT tested."
 $legacy.Kill()
 if (!$legacy.WaitForExit(10000)) { throw 'Restored process did not exit' }
+$after = (Get-FileHash $serviceMsi -Algorithm SHA256).Hash
+Write-Host "MSI SHA256 after return: $after; expected=$tried"
+if ($after -cne $tried) { throw 'Tested package changed' }
+"$tried  service.msi" | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'SHA256SUMS') -Encoding ascii

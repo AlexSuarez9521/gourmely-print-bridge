@@ -8,6 +8,7 @@
 //! Routes:
 //!   - `GET  /health`    → bridge metadata for the POS UI status badge
 //!   - `GET  /printers`  → list of OS printer names
+//!   - `POST /printers/access` → authenticated read-only check, Windows service only
 //!   - `WS   /print`     → upgrade to WebSocket; expects JSON messages
 //!
 //! # Who is allowed to print through this socket
@@ -62,6 +63,9 @@
 //! it is a worse one: a router blip would tell the POS the bridge is missing and
 //! stop the local printing that still works perfectly.
 
+#[cfg(any(test, all(windows, not(debug_assertions))))]
+mod printer_access;
+
 use std::{
     net::SocketAddr,
     path::PathBuf,
@@ -93,6 +97,15 @@ use crate::{
     printer,
     relay::RelayHandle,
 };
+
+#[cfg(not(test))]
+use crate::printer::list as list_printers;
+
+// Unit tests exercise the protocol without enumerating the developer's queues.
+#[cfg(test)]
+fn list_printers() -> BridgeResult<Vec<String>> {
+    Ok(vec!["Fake".into()])
+}
 
 /// Process-wide server state. Shared (Arc) across all axum handlers.
 pub type PrintRawFn = dyn Fn(&str, &[u8]) -> BridgeResult<u32> + Send + Sync;
@@ -493,7 +506,7 @@ fn build_router(state: ServerState) -> Router {
 }
 
 async fn health_handler(State(s): State<ServerState>) -> Json<HealthResponse> {
-    let printer_count = printer::list().map(|v| v.len()).unwrap_or(0);
+    let printer_count = list_printers().map(|v| v.len()).unwrap_or(0);
     Json(HealthResponse {
         ok: true,
         version: s.version,
@@ -506,7 +519,7 @@ async fn health_handler(State(s): State<ServerState>) -> Json<HealthResponse> {
 }
 
 async fn printers_handler() -> Response {
-    match printer::list() {
+    match list_printers() {
         Ok(printers) => Json(PrintersResponse { ok: true, printers }).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -581,7 +594,7 @@ async fn handle_text(text: &str, state: &ServerState) -> WsResponse {
     };
 
     match req {
-        WsRequest::List { id } => match printer::list() {
+        WsRequest::List { id } => match list_printers() {
             Ok(printers) => WsResponse::PrintersOk {
                 id,
                 ok: true,
@@ -736,6 +749,16 @@ pub async fn serve(
     settings: SettingsStore,
     relay: Option<RelayHandle>,
 ) -> Result<(), BridgeError> {
+    serve_mode(cert_pem, key_pem, settings, relay, false).await
+}
+
+pub(crate) async fn serve_mode(
+    cert_pem: &[u8],
+    key_pem: &[u8],
+    settings: SettingsStore,
+    relay: Option<RelayHandle>,
+    _service: bool,
+) -> Result<(), BridgeError> {
     // rustls 0.23 requires picking a crypto provider explicitly at process
     // startup. We pick aws-lc-rs (FIPS-able, default in rustls). Safe to
     // call multiple times — `.ok()` swallows the "already installed" err
@@ -770,8 +793,16 @@ pub async fn serve(
     tracing::info!("listening on https://{}", addr);
 
     let recovery = Arc::clone(&state.local_ledger);
+    #[cfg(all(windows, not(debug_assertions)))]
+    let app = if _service && addr.port() == crate::config::BIND_PORT {
+        printer_access::service_router(state)
+    } else {
+        build_router(state)
+    };
+    #[cfg(not(all(windows, not(debug_assertions))))]
+    let app = build_router(state);
     tokio::select! {
-        result = axum_server::bind_rustls(addr, tls).serve(build_router(state).into_make_service()) => {
+        result = axum_server::bind_rustls(addr, tls).serve(app.into_make_service()) => {
             result.map_err(|e| BridgeError::Io(std::io::Error::other(e)))?;
         }
         _ = local_ledger_recovery_loop(recovery, Duration::from_secs(5)) => unreachable!(),
@@ -1344,7 +1375,7 @@ mod tests {
         h
     }
 
-    fn state(local_auth: LocalAuth) -> ServerState {
+    pub(super) fn state(local_auth: LocalAuth) -> ServerState {
         ServerState {
             started_at: Instant::now(),
             version: "test",

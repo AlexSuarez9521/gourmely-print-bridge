@@ -136,6 +136,6 @@ fn start() -> io::Result<tokio::runtime::Runtime> {
             _ => thread::sleep(Duration::from_millis(25)),
         }
     }
-    runtime.spawn(crate::serve_wss(settings, relay));
+    runtime.spawn(crate::serve_wss(settings, relay, true));
     Ok(runtime)
 }

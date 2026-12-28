@@ -16,6 +16,8 @@ function Get-LabFileVersion([string]$Path) {
 
 function Resolve-LabWix([string]$ToolsRoot) {
     $found = @(Get-ChildItem -LiteralPath $ToolsRoot -Recurse -File -Filter candle.exe -ErrorAction Stop)
+    Write-Host "WiX search: $ToolsRoot; compiler count=$($found.Count)"
+    foreach ($match in $found) { Write-Host "Compiler path: $($match.FullName)" }
     if ($found.Count -ne 1) { throw "Expected one WiX compiler in the Tauri cache, found $($found.Count)" }
     $directory = $found[0].DirectoryName
     foreach ($file in @('light.exe', 'WixUtilExtension.dll')) {
@@ -23,9 +25,11 @@ function Resolve-LabWix([string]$ToolsRoot) {
             throw "Incomplete WiX cache: missing $file"
         }
     }
-    foreach ($tool in @('candle.exe', 'light.exe')) {
-        $version = Get-LabFileVersion (Join-Path $directory $tool)
-        if ($version -cne '3.14.1.8722') { throw "Unexpected $tool version $version" }
+    $candle = Get-LabFileVersion (Join-Path $directory 'candle.exe')
+    $light = Get-LabFileVersion (Join-Path $directory 'light.exe')
+    Write-Host "File versions: candle.exe=$candle light.exe=$light; expected=3.14.8722.0"
+    if ($candle -cne '3.14.8722.0' -or $light -cne '3.14.8722.0') {
+        throw 'Unexpected WiX file version'
     }
     return $directory
 }
