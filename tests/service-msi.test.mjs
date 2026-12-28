@@ -148,6 +148,7 @@ test('use Windows Installer itself on the linked guard without installing a fore
   const policy = readContract('ops/msi/guard.ps1');
   const reader = readContract('ops/msi/LinkedMsi.cs');
   assert.ok(probe.indexOf('Assert-LabRunner') > 0 && probe.indexOf('Assert-LabRunner') < probe.indexOf('Add-Type'));
+  assert.deepEqual((probe + policy).match(/Write-Host .*/g), ['Write-Host "Linked MSI guard: $label = $expected"']);
   assert.match(probe, /Assert-LinkedService \$session/);
   assert.match(probe, /finally\s*{\s*\$session\.Dispose\(\)/);
   assert.match(reader, /MsiOpenPackageExW\(path, 1, out/);
