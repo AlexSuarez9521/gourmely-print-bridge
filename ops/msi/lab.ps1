@@ -194,6 +194,12 @@ Healthy '0.1.9' $true | Out-Null
 Write-Host "MSI removal through healthy 0.1.9: $($timer.ElapsedMilliseconds) ms. Reboot and physical printing NOT tested."
 $legacy.Kill()
 if (!$legacy.WaitForExit(10000)) { throw 'Restored process did not exit' }
+# Use the inbox Windows PowerShell; that is what the operator has.
+& "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -NonInteractive -File "$PSScriptRoot/trial-lab.ps1"
+if ($LASTEXITCODE -ne 0) { throw "Timed trial rehearsal failed ($LASTEXITCODE)" }
+Assert-Version '0.1.9'
+if ((Previous) -or (Service) -or (Get-FileHash $exe).Hash -cne $oldHash -or
+    (Get-FileHash $config).Hash -cne $configHash -or (AclSnapshot) -cne $acl) { throw 'Trial restoration drift' }
 Transaction legacy -Remove
 Assert-Absent
 # Retain the private paired fixture under its original DACL on this volume.

@@ -1,0 +1,140 @@
+# No implicit printing. Only the two explicit, supervised steps submit a job.
+# The return path is independent of the relay and takes precedence over a step.
+function Assert-TrialWindow($record) {
+    if (!(Test-TrialMark 'armed') -or (Test-TrialMark 'returning') -or
+        (Test-TrialMark 'done') -or (Get-TrialTicks) -ge [long]$record.Deadline) {
+        throw 'The trial is not armed or its time is up.'
+    }
+}
+
+function Enter-TrialWindow($record) {
+    $gate = Open-TrialGate
+    try {
+        Assert-TrialWindow $record
+        return $gate
+    } catch { $gate.Dispose(); throw }
+}
+
+function Invoke-TrialInstall {
+    if ((Get-TrialEdition) -ne 'legacy') { throw 'Expected the original desktop.' }
+    Assert-PreviousRestored
+    Assert-InstallerIdle
+    $original = Get-TrialDesktop
+    Assert-ReturnImage $original.Hash
+    if (!$original.Connected) { throw 'Desktop is offline.' }
+    Assert-LegacyIdle
+    $before = Get-TrialBootWitness
+    Save-TrialHistory
+    $record = [pscustomobject]@{
+        Id = [guid]::NewGuid().ToString('D')
+        Desktop = $original
+        Boot = [string]$before.BootUtc.Ticks
+        Deadline = [string]((Get-TrialTicks) + [TimeSpan]::FromMinutes(15).Ticks)
+    }
+    Save-TrialPlan $record
+    Start-ReturnClock
+    Assert-TrialWindow $record
+    Assert-TrialHistory -Restored -Unchanged
+    # Acquire only after the initial idle check. The desktop rechecks
+    # idleness under the lock before stopping the pinned process.
+    Stop-TrialDesktop -Desktop $original -AcquireStop { Enter-TrialWindow $record }
+    Assert-TrialHistory -Restored -Unchanged
+    $gate = Enter-TrialWindow $record
+    try {
+        if ((Get-TrialEdition) -ne 'legacy') { throw 'The original registration changed.' }
+        Invoke-TrialMsi install
+    } finally { $gate.Dispose() }
+    Assert-PreviousCashier $original.Sid
+    Wait-TrialService
+    Assert-TrialHistory
+    if ((Test-TrialQueues) -ne $true) { throw 'Queue check failed.' }
+    Assert-TrialWindow $record
+    Set-TrialMark 'installed'
+    Write-Host 'Service healthy and paired; queues opened without a document. Return clock active.'
+}
+
+function Invoke-TrialPaper([int]$number) {
+    $record = Read-TrialPlan
+    Assert-TrialWindow $record
+    if (!(Test-TrialMark 'installed') -or (Test-TrialMark "paper$number-start") -or
+        ($number -eq 2 -and !(Test-TrialMark 'paper1-ok'))) { throw 'Wrong trial step or duplicate.' }
+    Assert-PreviousCashier $record.Desktop.Sid
+    Wait-TrialService
+    Assert-TrialHistory
+    Assert-LegacyIdle
+    $witness = Get-TrialBootWitness
+    if ($number -eq 1 -and $witness.BootUtc.Ticks -ne [long]$record.Boot) { throw 'Unexpected restart.' }
+    if ($number -eq 2 -and ($witness.BootUtc.Ticks -le [long]$record.Boot -or !$witness.NoInteractiveUser)) {
+        throw 'Need a new boot without a signed-in cashier.'
+    }
+    $gate = Enter-TrialWindow $record
+    try {
+        if (Test-TrialMark "paper$number-start") { throw 'Already attempted.' }
+        Set-TrialMark "paper$number-start"
+        if ((Send-TrialPaper -Number $number -TrialId $record.Id) -ne $true) { throw 'No acknowledgement.' }
+    } finally { $gate.Dispose() }
+    $after = Get-TrialBootWitness
+    if ($after.BootUtc -ne $witness.BootUtc -or ($number -eq 2 -and !$after.NoInteractiveUser)) {
+        throw 'The session changed during the test.'
+    }
+    Assert-TrialWindow $record
+    Assert-TrialHistory
+    Set-TrialMark "paper$number-ok"
+    Write-Host "CAJA $number acknowledged. A person must confirm the single paper. Never repeat it."
+}
+
+function Invoke-TrialReturn([switch]$Timer) {
+    $record = Read-TrialPlan
+    if (Test-TrialMark 'done') { Stop-ReturnClock; return }
+    if ($Timer -and !(Test-TrialMark 'returning') -and (Get-TrialTicks) -lt [long]$record.Deadline) {
+        if (!(Test-TrialMark 'armed')) {
+            Assert-TrialHistory -Restored -Unchanged
+            Set-TrialMark 'armed'
+        }
+        return
+    }
+    # Publish intent before taking the lock: a late foreground command can no
+    # longer stop the original desktop, install the service or submit paper.
+    Set-TrialMark 'returning'
+    $gate = Open-TrialGate
+    try {
+        if (Test-TrialMark 'done') { return }
+        # A timed-out msiexec client may still be committing. Never infer
+        # rollback from the old registration while that transaction is live.
+        Assert-InstallerIdle
+        if ((Get-TrialEdition) -eq 'service') {
+            Assert-LegacyIdle
+            Invoke-TrialMsi remove
+        }
+        if ((Get-TrialEdition) -eq 'absent') {
+            Assert-PreviousRestored
+            Invoke-TrialMsi restore
+        }
+        if ((Get-TrialEdition) -ne 'legacy') { throw 'Unexpected registered version.' }
+        Assert-PreviousRestored
+        Assert-TrialHistory -Restored
+        if ((Get-LegacyHash) -ne $record.Desktop.Hash) { throw 'Unexpected desktop image.' }
+        Set-TrialMark 'machine-restored'
+        if (!(Restore-TrialDesktop -Desktop $record.Desktop)) {
+            Write-Host '0.1.9 restored on disk. Waiting for the original user to sign in.'
+            return
+        }
+        Assert-TrialHistory -Restored
+        Set-TrialMark 'done'
+        Stop-ReturnClock
+        Write-Host '0.1.9 running as the original user. Check relay separately when online.'
+    } finally { $gate.Dispose() }
+}
+
+function Invoke-TrialStep([ValidateSet('Install','Paper1','Paper2')][string]$Step) {
+    try {
+        if ($Step -eq 'Install') { Invoke-TrialInstall }
+        else { Invoke-TrialPaper ([int]$Step.Substring(5)) }
+    } catch {
+        $cause = $_.Exception.Message
+        try {
+            if (Test-TrialMark 'plan.json') { Invoke-TrialReturn }
+        } catch { throw 'Trial stopped. Return incomplete. Check Windows and run return.ps1. Do not repeat a paper.' }
+        throw "Trial stopped: $cause Never repeat a paper."
+    }
+}
