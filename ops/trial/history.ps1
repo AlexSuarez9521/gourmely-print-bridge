@@ -21,7 +21,6 @@ internal sealed class Snapshot {
 
 public static class TrialHistory {
     static readonly Encoding Utf8 = new UTF8Encoding(false, true);
-    static readonly string Kit = Utf8.GetString(Convert.FromBase64String("@@KIT@@"));
 
     static void Require(bool valid) {
         if (!valid) throw new InvalidDataException();
@@ -146,11 +145,11 @@ public static class TrialHistory {
         } finally { Array.Clear(plain, 0, plain.Length); }
     }
 
-    public static void Check(bool restored, bool unchanged) {
-        try { Compare(Kit, restored, unchanged); } catch { throw new InvalidDataException(); }
+    public static void Check(string kit, bool restored, bool unchanged) {
+        try { Compare(kit, restored, unchanged); } catch { throw new InvalidDataException(); }
     }
 
-    public static void Save() {
+    public static void Save(string kit) {
         try {
             var s = Native.Read();
             var settings = Json(Utf8.GetString(s.Config));
@@ -167,10 +166,10 @@ public static class TrialHistory {
                 Write(w, s.Config); Write(w, s.Relay); Write(w, s.Local);
                 w.Flush();
                 byte[] plain = stream.ToArray();
-                try { Native.Save(Kit, plain); }
+                try { Native.Save(kit, plain); }
                 finally { Array.Clear(plain, 0, plain.Length); }
             }
-            Compare(Kit, true, true);
+            Compare(kit, true, true);
         } catch { throw new InvalidDataException(); }
     }
 }
@@ -314,7 +313,6 @@ internal static class Native {
 }
 // END WINDOWS
 '@
-    $source = $source.Replace('@@KIT@@', [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$PSScriptRoot)))
     if ($PSVersionTable.PSEdition -eq 'Desktop') {
         Add-Type -TypeDefinition $source -ReferencedAssemblies System.dll,System.Core.dll,System.Xml.dll,System.Runtime.Serialization.dll,System.Security.dll -ErrorAction Stop
     } else {
@@ -326,7 +324,7 @@ internal static class Native {
 function Save-TrialHistory {
     try {
         Initialize-TrialHistory
-        [TrialHistory]::Save()
+        [TrialHistory]::Save([string]$PSScriptRoot)
     } catch { throw 'Trial backup failed. Do not switch versions.' }
 }
 
@@ -334,6 +332,6 @@ function Assert-TrialHistory {
     [CmdletBinding()]param([switch]$Restored,[switch]$Unchanged)
     try {
         Initialize-TrialHistory
-        [TrialHistory]::Check($Restored.IsPresent,$Unchanged.IsPresent)
+        [TrialHistory]::Check([string]$PSScriptRoot,$Restored.IsPresent,$Unchanged.IsPresent)
     } catch { throw 'Trial pairing, history or access check failed.' }
 }

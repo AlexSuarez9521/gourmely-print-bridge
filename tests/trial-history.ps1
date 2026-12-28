@@ -10,6 +10,7 @@ $fake = @'
 public static class Native {
     public static string Config, Relay, Local, RootAcl, ConfigAcl;
     public static byte[] Archive;
+    public static string Directory;
     public static bool Unsafe, Missing;
     public static long Now() { return 100000; }
     static byte[] Bytes(string s) { return s == null ? null : Encoding.UTF8.GetBytes(s); }
@@ -19,9 +20,13 @@ public static class Native {
     }
     internal static void Save(string kit, byte[] data) {
         if (Archive != null) throw new IOException();
+        Directory = kit;
         Archive = (byte[])data.Clone();
     }
-    internal static byte[] Load(string kit) { return (byte[])Archive.Clone(); }
+    internal static byte[] Load(string kit) {
+        if (Directory != kit) throw new IOException();
+        return (byte[])Archive.Clone();
+    }
 }
 '@
 $mock = [regex]::Replace($code, '(?s)// BEGIN WINDOWS.*?// END WINDOWS', $fake)
@@ -93,4 +98,12 @@ Silent { Save-TrialHistory }
 [Native]::Missing = $false
 [Native]::Relay = "$extra`n"; [Native]::Local = "$local`n"
 Silent { Assert-TrialHistory -Restored }
+# Reuse the same loaded C# type with a second dot-sourced kit.
+. ([scriptblock]::Create($mock.Replace('$PSScriptRoot',"'second-kit'")))
+Reject { Assert-TrialHistory }
+[Native]::Archive = $null
+Silent { Save-TrialHistory }
+if ([Native]::Directory -cne 'second-kit') { throw 'Saved to a stale path' }
+. ([scriptblock]::Create($mock))
+Reject { Assert-TrialHistory }
 Write-Output 'Trial history checks passed'
