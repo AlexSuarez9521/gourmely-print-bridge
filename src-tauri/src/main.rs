@@ -8,6 +8,18 @@ use print_bridge_lib::{
 
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    #[cfg(all(windows, not(debug_assertions)))]
+    if let [command] = args.as_slice() {
+        use print_bridge_lib::service_mode::upgrade_guard;
+        let result = match command.to_str() {
+            Some("--check-service-upgrade") => Some(upgrade_guard::check()),
+            Some("--resume-previous-service") => Some(upgrade_guard::resume()),
+            _ => None,
+        };
+        if let Some(ok) = result {
+            std::process::exit(if ok { 0 } else { 1 });
+        }
+    }
     let maintenance =
         acl_repair::parse_startup_action(&args).and_then(acl_repair::execute_startup_action);
     let result = dispatch(

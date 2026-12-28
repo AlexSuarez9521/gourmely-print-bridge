@@ -7,6 +7,10 @@ function Assert-LinkedService($session) {
     if ($guards.Count -ne 2) { throw 'Missing or ambiguous service guard' }
     $condition = '(' + ($guards -join ') AND (') + ')'
     $sequence = $session.ReadSequence()
+    if ($sequence['CheckServiceIdle'] -le $sequence['LaunchConditions'] -or
+        $sequence['CheckServiceIdle'] -ge $sequence['InstallValidate']) {
+        throw 'Service preflight must run after ownership checks and before validation'
+    }
     if ($sequence['SetSERVICEPRODUCT'] -le 0 -or $sequence['SetSERVICEPRODUCT'] -ge $sequence['AppSearch']) {
         throw 'Caller claim not cleared before the registry search'
     }

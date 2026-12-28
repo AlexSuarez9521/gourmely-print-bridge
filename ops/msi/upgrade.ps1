@@ -26,15 +26,43 @@ function Get-ServiceProduct {
     return $id
 }
 
-function Stop-ProbeService {
-    $svc = Service
-    if ($svc.StartName -ne $account -or $svc.PathName -ne ('"' + $exe + '" --service')) {
-        throw 'Not the disposable test service'
+function Assert-ViewerFailure($Code, [string]$Log) {
+    $results = @(Get-LabResults $Log)
+    $failed = @($results | Where-Object { $_.Groups['code'].Value -eq '3' })
+    $unsafe = @($results | Where-Object {
+        $_.Groups['action'].Value -in 'InstallValidate','InstallInitialize','RemoveExistingProducts','StopServices'
+    })
+    if ($Code -ne 1603 -or !$failed.Count -or $failed[0].Groups['action'].Value -cne 'CheckServiceIdle' -or $unsafe.Count) {
+        throw 'Service upgrade did not refuse the viewer before removal'
     }
-    if ($svc.State -ne 'Stopped') { Stop-Service -Name 'GourmelyPrint' -ErrorAction Stop }
-    if ((Service).State -ne 'Stopped' -or (Get-Process print-bridge,engine-a,engine-b -ErrorAction SilentlyContinue)) {
-        throw 'Expected one stopped engine and no open viewer'
+}
+
+function Assert-ViewerRefusal([bool]$Paired) {
+    $supervisor = (Service).ProcessId
+    $engine = Get-TrialOwner
+    $info = [Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = Join-Path $env:RUNNER_TEMP 'wix-probe/release/print-bridge.exe'
+    $info.UseShellExecute = $false
+    $info.RedirectStandardInput = $true
+    $info.Arguments = 'wait-for-eof'
+    $viewer = [Diagnostics.Process]::Start($info)
+    try {
+        if ($viewer.WaitForExit(500)) { throw 'Inert viewer did not start' }
+        Transaction next -Viewer
+        if ($viewer.HasExited -or (Service).ProcessId -ne $supervisor) {
+            throw 'Viewer refusal interrupted an existing process'
+        }
+    } finally {
+        $viewer.StandardInput.Close()
+        if (!$viewer.WaitForExit(5000)) { throw 'Inert viewer did not exit on EOF' }
+        $viewer.Dispose()
     }
+    # The trusted health check requires exactly two processes, not the decoy.
+    Healthy '0.2.0' $Paired | Out-Null
+    if ((Service).ProcessId -ne $supervisor -or (Get-TrialOwner) -ne $engine) {
+        throw 'Viewer refusal replaced the live service or engine'
+    }
+    Write-Host "Viewer refused before removal; supervisor and engine unchanged; paired=$Paired."
 }
 
 # /health belongs to the engine. The supervisor starts its first poll
@@ -128,35 +156,32 @@ function Get-UpgradeSnapshot {
 }
 
 function Invoke-UpgradeProbe([bool]$Paired) {
-    # No concurrent desktop, no pending work and a controlled stop by the
-    # lab. Keep BlockBusy enabled throughout, including service upgrades.
-    Stop-ProbeService
+    # Never stop a healthy service before MSI preflight or between attempts.
+    if ((Service).State -ne 'Running') { throw 'Upgrade requires a live service' }
     $id = Get-ServiceProduct
     $before = Get-UpgradeSnapshot
     if ($Paired -and !$before.updateFiles) { throw 'Paired supervisor did not persist its heartbeat' }
     if (($Paired -and $before.principal -cne $sid) -or
         (!$Paired -and (!$before.fresh -or $before.principal))) { throw 'Unexpected starting ownership' }
 
+    Assert-ViewerRefusal $Paired
+    if ((Get-ServiceProduct) -cne $id) { throw 'Viewer refusal changed the package' }
     Transaction next -InjectFailure
     Assert-Version '0.2.0'
     if ((Get-ServiceProduct) -cne $id) { throw 'Rollback lost the original product' }
-    # The original service was deliberately stopped. Distinguish MSI
-    # rollback from the supervisor step needed to restore availability.
-    if ((Service).State -eq 'Stopped') {
-        Write-Host 'Restored registration stopped; lab starting the original service.'
-        Start-Service -Name GourmelyPrint -ErrorAction Stop
+    # The outgoing MSI must request startup. Healthy waits for readiness.
+    if ((Service).State -notin 'Start Pending','Running') {
+        throw 'Rollback did not start the original service'
     }
     Healthy '0.2.0' $Paired | Out-Null
-    Stop-ProbeService
     Assert-UpgradeSnapshot $before (Get-UpgradeSnapshot)
-    Write-Host "Late MSI failure rolled back to 0.2.0; identity, data and ACL unchanged; paired=$Paired."
+    Write-Host "Late MSI failure: 0.2.0 resumed without lab startup; identity, data and ACL unchanged; paired=$Paired."
 
     Transaction next
     # The package version changes. The fixture deliberately embeds the very
     # same executable and must NOT identify itself as a new build on /health.
     Healthy '0.2.0' $Paired -Registration '0.2.1' | Out-Null
     if ((Get-ServiceProduct) -ceq $id) { throw 'The product code did not change' }
-    Stop-ProbeService
     Assert-UpgradeSnapshot $before (Get-UpgradeSnapshot)
     Write-Host "0.2.1 package with 0.2.0 engine: ownership, data and ACL unchanged; paired=$Paired."
     Transaction next -Remove

@@ -77,7 +77,7 @@ test('SCM and worker recover separately, keeping the updater isolated from the f
   const lab = readContract('ops/msi/lab.ps1');
   assert.match(lab, /Get-TrialOwner/);
   assert.match(lab, /\$fresh\.Kill\(\)[\s\S]+\$parent\.Kill\(\)[\s\S]+\$replacement\.WaitForExit/);
-  assert.match(lab, /Rename-Item -LiteralPath \$updates[\s\S]+Healthy '0\.2\.0' \$false/);
+  assert.match(lab, /Healthy '0\.2\.0' \$false[\s\S]+Rename-Item -LiteralPath \$updates[\s\S]+Transaction legacy\s+Assert-Version '0\.1\.9'/);
   assert.match(readContract('ops/msi/trial-lab.ps1'), /refs\/heads\/lab\/m649-combined/);
   assert.match(readContract('src-tauri/src/service.rs'), /service_supervisor::run\([\s\S]+serve_wss\(settings, relay, true\)/);
   assert.match(readContract('src-tauri/src/lib.rs'), /serve_wss\(settings, server_relay, false\)/);
@@ -120,7 +120,8 @@ test('fast busy pair first; an inconclusive refusal cannot publish even after a 
   assert.match(workflow, /success\(\) && needs\.busy\.result == 'success'/);
   assert.match(workflow, /-BusyOnly/);
   assert.match(lab, /Transaction service -Busy[\s\S]*?finally \{[\s\S]*?Healthy '0\.1\.9' \$true/);
-  assert.ok(lab.indexOf('Transaction service -Busy') < lab.indexOf('\nTransaction service\n'));
+  const paired = lab.slice(lab.indexOf('Real paired desktop intact'));
+  assert.ok(paired.indexOf('Transaction service\n') > paired.indexOf('Real paired desktop intact'));
   assert.ok(lab.lastIndexOf('if (!$busyProved)') > lab.lastIndexOf('Healthy '));
   assert.ok(lab.lastIndexOf('if (!$busyProved)') < lab.indexOf('SHA256SUMS'));
 });
@@ -131,16 +132,16 @@ test('the next MSI and fault injector stay in the hosted lab, never in the trial
   assert.doesNotMatch(readContract('ops/msi/service.wxs'), /WixFailWhenDeferred|WIXFAILWHENDEFERRED/);
   assert.match(yaml, /build-next\.ps1/);
   assert.doesNotMatch(yaml.slice(yaml.indexOf('uses: actions/upload-artifact')), /next\.msi/i);
-  assert.match(lab, /Invoke-UpgradeProbe \$true[\s\S]+Invoke-UpgradeProbe \$false/);
+  assert.match(lab, /Invoke-UpgradeProbe \$false[\s\S]+Invoke-UpgradeProbe \$true[\s\S]+Transaction legacy\s+Assert-Version \'0\.1\.9\'[\s\S]+\nInvoke-RestrictedTrial\s/);
   assert.match(readContract('ops/msi/build-next.ps1'), /WixFailWhenDeferred/);
 });
 
-test('each paired service health check requires a live updater before any stopped snapshot', () => {
+test('each paired service health check requires a live updater without stopping the service', () => {
   const lab = readContract('ops/msi/lab.ps1');
   const health = lab.slice(lab.indexOf('function Healthy('), lab.indexOf('return $worker'));
   assert.match(health, /if \(\$version -eq '0\.2\.0'\) \{[\s\S]+?Unexpected SCM configuration or ACL warning'[\s\S]+?if \(\$paired\) \{ Wait-PairedHeartbeat \$svc\.ProcessId \$worker \}\s*\} elseif/);
   const probe = readContract('ops/msi/upgrade.ps1');
-  assert.match(probe, /Stop-ProbeService\s+\$id = Get-ServiceProduct\s+\$before = Get-UpgradeSnapshot\s+if \(\$Paired -and !\$before\.updateFiles\)/);
+  assert.match(probe, /\$id = Get-ServiceProduct\s+\$before = Get-UpgradeSnapshot\s+if \(\$Paired -and !\$before\.updateFiles\)/);
   assert.equal(probe.match(/Assert-UpgradeSnapshot \$before \(Get-UpgradeSnapshot\)/g)?.length, 2);
 });
 
@@ -150,6 +151,16 @@ test('upgrade proof rejects unrelated MSI failures, early aborts and changed own
   });
   assert.equal(probe.status, 0, probe.stderr + probe.stdout);
   assert.match(probe.stdout, /upgrade probes passed/);
+});
+
+test('the outgoing MSI owns rollback; the probe only observes startup and health', () => {
+  const probe = readContract('ops/msi/upgrade.ps1');
+  assert.doesNotMatch(probe, /Start-Service|Restart-Service|sc(?:\.exe)?\s+start|\.StartService\(/i);
+  assert.doesNotMatch(probe, /Stop-ProbeService|Stop-Service|\.Kill\(/);
+  assert.match(probe, /Assert-ViewerRefusal \$Paired[\s\S]+Transaction next -InjectFailure[\s\S]+?Healthy '0\.2\.0' \$Paired/);
+  assert.match(probe, /Transaction next -Viewer[\s\S]+?\.ProcessId -ne \$supervisor/);
+  assert.match(probe, /\$viewer\.Dispose\(\)[\s\S]+?Healthy '0\.2\.0' \$Paired[\s\S]+?\(Get-TrialOwner\) -ne \$engine/);
+  assert.match(readContract('ops/msi/conditions.ps1'), /Assert-LinkedRollback \$session/);
 });
 
 test('use Windows Installer itself on the linked guard without installing a foreign service', () => {

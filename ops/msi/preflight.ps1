@@ -12,7 +12,7 @@ $probeBin = Join-Path $probe 'release'
 New-Item -ItemType Directory -Path $probeBin -Force | Out-Null
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
 Push-Location $probeBin
-'class Probe { static int Main(string[] a) { if (a.Length == 1 && a[0] == "wait-for-interlock") System.Threading.Thread.Sleep(180000); return 1; } }' | Set-Content -LiteralPath 'Probe.cs' -Encoding ascii
+'class Probe { static int Main(string[] a) { if (a.Length == 1 && a[0] == "wait-for-interlock") System.Threading.Thread.Sleep(180000); if (a.Length == 1 && a[0] == "wait-for-eof") System.Console.In.ReadToEnd(); return 1; } }' | Set-Content -LiteralPath 'Probe.cs' -Encoding ascii
 & $compiler /nologo /out:print-bridge.exe Probe.cs
 $stub = (Get-Item -LiteralPath 'print-bridge.exe').FullName
 Pop-Location

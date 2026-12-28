@@ -1,6 +1,10 @@
 //! Process policy, independent of Windows and the desktop runtime.
 use std::{ffi::OsString, io};
 
+#[cfg(any(test, all(windows, not(debug_assertions))))]
+#[path = "upgrade_guard.rs"]
+pub mod upgrade_guard;
+
 pub fn engine_version() -> &'static str {
     #[cfg(feature = "service-lab")]
     if let Some(value) = option_env!("GOURMELY_LAB_ENGINE_VERSION") {

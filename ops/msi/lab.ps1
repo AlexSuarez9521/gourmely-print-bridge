@@ -43,7 +43,8 @@ function Assert-Absent {
     }
 }
 
-function Transaction($package, [switch]$Remove, [switch]$Busy, [switch]$InjectFailure) {
+function Transaction($package, [switch]$Remove, [switch]$Busy, [switch]$InjectFailure, [switch]$Viewer) {
+    if ($Viewer -and ($package -ne 'next' -or $Busy -or $Remove -or $InjectFailure)) { throw 'Wrong viewer target' }
     if ($InjectFailure -and ($package -ne 'next' -or $Busy -or $Remove)) { throw 'Wrong fault target' }
     $fault = if ($InjectFailure) { ' WIXFAILWHENDEFERRED=1' } else { '' }
     # In the inert run there is no registry marker. If this property
@@ -54,10 +55,11 @@ function Transaction($package, [switch]$Remove, [switch]$Busy, [switch]$InjectFa
     $log = Join-Path $env:RUNNER_TEMP "$([guid]::NewGuid()).log"
     $p = Start-Process msiexec.exe -ArgumentList "$verb `"$file`" /qn /norestart$fault /l*v! `"$log`"" -PassThru
     if (!$p.WaitForExit(120000)) { throw "MSI timeout: $package $verb" }
-    if ($p.ExitCode -ne 0 -or $Busy -or $InjectFailure) {
+    if ($p.ExitCode -ne 0 -or $Busy -or $InjectFailure -or $Viewer) {
         Write-Host "$verb $package MSI status $($p.ExitCode); expecting busy=$Busy"
         $details = Read-LabLog $log
         Write-Host (Get-LabDiagnostics $details)
+        if ($Viewer) { Assert-ViewerFailure $p.ExitCode $details; return }
         if ($InjectFailure) { Assert-LateFailure $p.ExitCode $details; return }
         try {
             Assert-Transaction $p.ExitCode $Busy.IsPresent $details
@@ -148,6 +150,31 @@ if ($BusyOnly) {
     return
 }
 
+# Keep the real upgrade checks ahead of the trial's intentionally held jobs.
+# First exercise an empty installation on this VM, then park its private
+# directories together. No job is canceled and no queue is removed.
+Transaction service
+$fresh = Healthy '0.2.0' $false
+if ((Previous) -or !(Test-Path $config)) { throw 'Invalid clean installation' }
+# Kill the engine, then the SCM supervisor. Distinguish in-process
+# worker replacement from SCM recovery, and prove the job reaped its child.
+$parent = Get-Process -Id (Service).ProcessId -ErrorAction Stop
+$fresh.Kill()
+if (!$fresh.WaitForExit(10000)) { throw 'Injected crash did not stop process' }
+$replacement = Healthy '0.2.0' $false $fresh.Id
+if ($parent.HasExited -or (Service).ProcessId -ne $parent.Id) { throw 'Worker loss took down supervisor' }
+$parent.Kill()
+if (!$parent.WaitForExit(10000) -or !$replacement.WaitForExit(10000)) { throw 'Orphan after supervisor loss' }
+Healthy '0.2.0' $false $replacement.Id | Out-Null
+if ((Service).ProcessId -eq $parent.Id) { throw 'SCM did not replace the supervisor' }
+Write-Host 'Engine recovered in place; supervisor loss reaped its child and SCM recovered.'
+Invoke-UpgradeProbe $false
+
+$suffix = [guid]::NewGuid()
+Rename-Item -LiteralPath $data -NewName "GourmelyPrint-fresh-$suffix"
+Rename-Item -LiteralPath $updates -NewName "GourmelyPrint.Updates-fresh-$suffix"
+
+
 Transaction legacy
 Assert-Version '0.1.9'
 $oldHash = (Get-FileHash $exe).Hash
@@ -209,6 +236,14 @@ Healthy '0.1.9' $true | Out-Null
 Write-Host "MSI removal through healthy 0.1.9: $($timer.ElapsedMilliseconds) ms. Reboot and physical printing NOT tested."
 $legacy.Kill()
 if (!$legacy.WaitForExit(10000)) { throw 'Restored process did not exit' }
+# Rehearse both upgrade outcomes with the original pairing still present.
+Transaction service
+Healthy '0.2.0' $true | Out-Null
+Invoke-UpgradeProbe $true
+if ((AclSnapshot) -cne $acl -or (Get-FileHash $config).Hash -cne $configHash) { throw 'Next MSI lost legacy ownership' }
+Transaction legacy
+Assert-Version '0.1.9'
+if ((Get-FileHash $exe).Hash -cne $oldHash) { throw 'Legacy image changed before trial' }
 # Only this disposable Windows VM rehearses a restrictive client policy.
 if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REF -cne 'refs/heads/lab/m649-combined') {
     throw 'Disposable trial runner required'
@@ -256,33 +291,8 @@ Invoke-RestrictedTrial
 Assert-Version '0.1.9'
 if ((Previous) -or (Service) -or (Get-FileHash $exe).Hash -cne $oldHash -or
     (Get-FileHash $config).Hash -cne $configHash -or (AclSnapshot) -cne $acl) { throw 'Trial restoration drift' }
-# Do not change the earlier timed 0.1.9 round trip. Migrate the restored
-# fixture again to exercise the distinct service-to-service transition.
-Transaction service
-Healthy '0.2.0' $true | Out-Null
-Invoke-UpgradeProbe $true
-if ((AclSnapshot) -cne $acl -or (Get-FileHash $config).Hash -cne $configHash) { throw 'Next MSI lost legacy ownership' }
-# Retain the private paired fixture under its original DACL on this volume.
-$suffix = [guid]::NewGuid()
-Rename-Item -LiteralPath $data -NewName "GourmelyPrint-paired-$suffix"
-Rename-Item -LiteralPath $updates -NewName "GourmelyPrint.Updates-paired-$suffix"
-
-Transaction service
-$fresh = Healthy '0.2.0' $false
-if ((Previous) -or !(Test-Path $config)) { throw 'Invalid clean installation' }
-# Kill the engine, then the SCM supervisor. Distinguish in-process
-# worker replacement from SCM recovery, and prove the job reaped its child.
-$parent = Get-Process -Id (Service).ProcessId -ErrorAction Stop
-$fresh.Kill()
-if (!$fresh.WaitForExit(10000)) { throw 'Injected crash did not stop process' }
-$replacement = Healthy '0.2.0' $false $fresh.Id
-if ($parent.HasExited -or (Service).ProcessId -ne $parent.Id) { throw 'Worker loss took down supervisor' }
-$parent.Kill()
-if (!$parent.WaitForExit(10000) -or !$replacement.WaitForExit(10000)) { throw 'Orphan after supervisor loss' }
-Healthy '0.2.0' $false $replacement.Id | Out-Null
-if ((Service).ProcessId -eq $parent.Id) { throw 'SCM did not replace the supervisor' }
-Write-Host 'Engine recovered in place; supervisor loss reaped its child and SCM recovered.'
-Invoke-UpgradeProbe $false
+Transaction legacy -Remove
+Assert-Absent
 
 if (!$busyProved) { throw 'Real pair: missing BlockBusy proof despite healthy return' }
 $after = (Get-FileHash $serviceMsi -Algorithm SHA256).Hash

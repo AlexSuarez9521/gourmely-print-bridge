@@ -62,6 +62,21 @@ Check ($product.CloseApplication.CloseMessage -eq 'no' -and !$product.CloseAppli
 $sequence = $product.InstallExecuteSequence.Custom
 function Action($name) { $sequence | Where-Object Action -eq $name }
 Check ((Action 'WixCloseApplications').Before -ceq 'BlockBusy' -and (Action 'BlockBusy').Before -ceq 'InstallValidate')
+Check ((Action 'BlockBusy').InnerText -ceq 'NOT Installed AND NOT SERVICEPRODUCT AND LegacyBusy')
+Check ((Action 'CheckServiceIdle').Before -ceq 'InstallValidate')
+Check ((Action 'CheckServiceIdle').InnerText -ceq 'NOT Installed AND SERVICEPRODUCT AND WIX_UPGRADE_DETECTED')
+Check ($product.Binary.SourceFile -ceq '$(var.Exe)')
+$idle = $product.CustomAction | Where-Object Id -ceq 'CheckServiceIdle'
+Check ($idle.BinaryKey -ceq $product.Binary.Id -and $idle.Execute -ceq 'immediate' -and
+    $idle.ExeCommand -ceq '--check-service-upgrade' -and $idle.Return -ceq 'check')
+Check ($component.ServiceControl.Start -ceq 'install' -and $component.ServiceControl.Stop -ceq 'both')
+$restart = $product.CustomAction | Where-Object Id -ceq 'RestartPreviousService'
+Check ($restart.Execute -ceq 'rollback' -and $restart.Impersonate -ceq 'no' -and $restart.Return -ceq 'check')
+Check ($restart.BinaryKey -ceq $product.Binary.Id -and $restart.ExeCommand -ceq '--resume-previous-service')
+$restartWhen = Action 'RestartPreviousService'
+Check ($restartWhen.Before -ceq 'StopServices')
+Check ($restartWhen.InnerText -ceq ('Installed AND UPGRADINGPRODUCTCODE AND REMOVE~="ALL" AND SERVICEPRODUCT=ProductCode AND ' +
+    'SERVICEACCOUNT ~= "NT SERVICE\GourmelyPrint" AND (EXISTINGSERVICE ~= ExpectedImage OR EXISTINGSERVICE ~= ExpandableImage)'))
 foreach ($id in 'Restore','UndoRestore') {
     Check ((Action $id).InnerText -ceq 'Installed AND $Bridge=2 AND NOT UPGRADINGPRODUCTCODE')
 }
@@ -174,11 +189,14 @@ Add-Type -Path ./ops/msi/LinkedMsi.cs
 . ./ops/msi/guard.ps1
 class ProbeSession {
     [string[]] $Conditions
-    [hashtable] $Sequence = @{SetSERVICEPRODUCT=1;AppSearch=2;FindRelatedProducts=3;SetExpectedImage=4;SetExpandableImage=5;LaunchConditions=6}
+    [string] $Rollback
+    [hashtable] $Sequence = @{SetSERVICEPRODUCT=1;AppSearch=2;FindRelatedProducts=3;SetExpectedImage=4;SetExpandableImage=5;LaunchConditions=6;CheckServiceIdle=7;InstallValidate=8}
     [hashtable] $Fields = @{}
     [int] $Calls
     [int] $Override = -1
     [string[]] ReadConditions() { return $this.Conditions }
+    [string] ReadRollbackCondition() { return $this.Rollback }
+    [string] ReadProductCode() { return '{53801DCE-E8EF-45E1-89A7-C35D988F48AD}' }
     [hashtable] ReadSequence() { return $this.Sequence }
     [void] SetProperty([string]$name, [string]$value) { $this.Fields[$name] = $value }
     [int] EvaluateCondition([string]$expression) {
@@ -186,6 +204,11 @@ class ProbeSession {
         $this.Calls++
         if ($this.Override -ge 0) { return $this.Override }
         $p = $this.Fields
+        if ($expression.StartsWith('Installed AND')) {
+            return [int]($p.Installed -and $p.UPGRADINGPRODUCTCODE -and $p.REMOVE -eq 'ALL' -and
+                $p.SERVICEPRODUCT -eq $this.ReadProductCode() -and $p.SERVICEACCOUNT -eq 'NT SERVICE\GourmelyPrint' -and
+                $p.EXISTINGSERVICE -in $p.ExpectedImage,$p.ExpandableImage)
+        }
         if (!$p.EXISTINGSERVICE) { return [int](!$p.SERVICEACCOUNT -and !$p.SERVICEPRODUCT) }
         return [int]($p.SERVICEPRODUCT -and $p.SERVICEPRODUCT -eq $p.WIX_UPGRADE_DETECTED -and
             $p.SERVICEACCOUNT -eq 'NT SERVICE\GourmelyPrint' -and $p.EXISTINGSERVICE -in $p.ExpectedImage,$p.ExpandableImage)
@@ -207,3 +230,13 @@ Reject { Assert-LinkedService $fake }
 $fake.Conditions += 'SERVICEPRODUCT ' + ('x' * 250)
 Reject { Assert-LinkedService $fake }
 Check ($fake.Calls -eq 11)
+$fake.Sequence += @{InstallInitialize=9;RemoveExistingProducts=10;RestartPreviousService=11;StopServices=12;DeleteServices=13}
+$fake.Rollback = $restartWhen.InnerText
+Assert-LinkedRollback $fake
+$fake.Override = 1
+Reject { Assert-LinkedRollback $fake }
+$fake.Override = -1
+foreach ($invalid in 9,10,12,13) {
+    $fake.Sequence['RestartPreviousService'] = $invalid
+    Reject { Assert-LinkedRollback $fake }
+}

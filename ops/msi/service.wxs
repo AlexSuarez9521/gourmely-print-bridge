@@ -37,6 +37,7 @@
     <Condition Message="Ya existe el servicio GourmelyPrint.">Installed OR NOT EXISTINGSERVICE OR (SERVICEPRODUCT AND WIX_UPGRADE_DETECTED AND SERVICEPRODUCT = WIX_UPGRADE_DETECTED AND SERVICEACCOUNT ~= "NT SERVICE\GourmelyPrint" AND (EXISTINGSERVICE ~= ExpectedImage OR EXISTINGSERVICE ~= ExpandableImage))</Condition>
     <Property Id="ARPNOMODIFY" Value="1" />
     <Property Id="ARPNOREPAIR" Value="1" />
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="DisableShutdown" />
 
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="ProgramFiles64Folder">
@@ -70,6 +71,11 @@
     <util:CloseApplication Id="DetectBusy" Target="print-bridge.exe" Property="LegacyBusy"
                            CloseMessage="no" RebootPrompt="no">NOT Installed</util:CloseApplication>
     <CustomAction Id="BlockBusy" Error="Cierra GourmelyPrint Bridge antes de instalar el servicio." />
+    <Binary Id="UpgradeGuard" SourceFile="$(var.Exe)" />
+    <CustomAction Id="CheckServiceIdle" BinaryKey="UpgradeGuard" ExeCommand="--check-service-upgrade"
+                  Execute="immediate" Return="check" />
+    <CustomAction Id="RestartPreviousService" BinaryKey="UpgradeGuard" ExeCommand="--resume-previous-service"
+                  Execute="rollback" Impersonate="no" Return="check" />
     <CustomAction Id="UndoTransfer" FileKey="BridgeExe" ExeCommand="service-restore" Execute="rollback" Impersonate="no" Return="check" />
     <CustomAction Id="Transfer" FileKey="BridgeExe" ExeCommand="service-transfer" Execute="deferred" Impersonate="no" Return="check" />
     <CustomAction Id="Provision" FileKey="BridgeExe" ExeCommand="service-provision" Execute="deferred" Impersonate="no" Return="check" />
@@ -77,8 +83,12 @@
     <CustomAction Id="Restore" FileKey="BridgeExe" ExeCommand="service-restore" Execute="deferred" Impersonate="no" Return="check" />
 
     <InstallExecuteSequence>
-      <Custom Action="WixCloseApplications" Before="BlockBusy">NOT Installed</Custom>
-      <Custom Action="BlockBusy" Before="InstallValidate">NOT Installed AND LegacyBusy</Custom>
+      <Custom Action="WixCloseApplications" Before="BlockBusy">NOT Installed AND NOT SERVICEPRODUCT</Custom>
+      <Custom Action="BlockBusy" Before="InstallValidate">NOT Installed AND NOT SERVICEPRODUCT AND LegacyBusy</Custom>
+      <Custom Action="CheckServiceIdle" Before="InstallValidate">NOT Installed AND SERVICEPRODUCT AND WIX_UPGRADE_DETECTED</Custom>
+      <!-- The outgoing MSI queues this before removal. Rollback restores the
+           files and service registration before invoking the start request. -->
+      <Custom Action="RestartPreviousService" Before="StopServices">Installed AND UPGRADINGPRODUCTCODE AND REMOVE~="ALL" AND SERVICEPRODUCT=ProductCode AND SERVICEACCOUNT ~= "NT SERVICE\GourmelyPrint" AND (EXISTINGSERVICE ~= ExpectedImage OR EXISTINGSERVICE ~= ExpandableImage)</Custom>
       <!-- Queue the inverse first so a partially completed ACL change is covered. -->
       <Custom Action="UndoRestore" After="StopServices">Installed AND $Bridge=2 AND NOT UPGRADINGPRODUCTCODE</Custom>
       <Custom Action="Restore" After="UndoRestore">Installed AND $Bridge=2 AND NOT UPGRADINGPRODUCTCODE</Custom>

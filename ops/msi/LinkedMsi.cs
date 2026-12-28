@@ -41,6 +41,26 @@ public sealed class LinkedMsi : IDisposable
         return result;
     }
 
+    public string ReadProductCode()
+    {
+        return ReadValue("Property", "SELECT `Value` FROM `Property` WHERE `Property` = 'ProductCode'");
+    }
+
+    public string ReadRollbackCondition()
+    {
+        return ReadValue("InstallExecuteSequence",
+            "SELECT `Condition` FROM `InstallExecuteSequence` WHERE `Action` = 'RestartPreviousService'");
+    }
+
+    private string ReadValue(string table, string sql)
+    {
+        var values = new List<string>();
+        Read(table, sql, (row, text) => values.Add(text));
+        if (values.Count != 1 || string.IsNullOrEmpty(values[0]))
+            throw new InvalidOperationException("Expected one value from " + table);
+        return values[0];
+    }
+
     private void Read(string table, string sql, Action<uint, string> consume)
     {
         uint db = MsiGetActiveDatabase(package);
@@ -60,7 +80,7 @@ public sealed class LinkedMsi : IDisposable
                     Check(table + ".Fetch", status);
                     try
                     {
-                        // Both selected keys fit this buffer. Reject truncation.
+                        // The selected keys and conditions fit this buffer. Reject truncation.
                         var key = new StringBuilder(512);
                         uint length = (uint)key.Capacity;
                         Check(table + ".GetString", MsiRecordGetStringW(record, 1, key, ref length));

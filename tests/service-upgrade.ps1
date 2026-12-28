@@ -10,6 +10,13 @@ CustomAction WixFailWhenDeferred returned actual error code 1603 (note: fixture)
 Fin de la accion 12:00:02: InstallFinalize. Valor devuelto 3.
 '@
 Assert-LateFailure 1603 $good
+$viewerLog = 'Action ended 19:33:01: CheckServiceIdle. Return value 3.'
+Assert-ViewerFailure 1603 $viewerLog
+Reject { Assert-ViewerFailure 0 $viewerLog }
+Reject { Assert-ViewerFailure 1603 $good }
+Reject { Assert-ViewerFailure 1603 ($good + "`n" + $viewerLog) }
+Reject { Assert-ViewerFailure 1603 ($viewerLog.Replace('CheckServiceIdle','BlockBusy')) }
+Reject { Assert-ViewerFailure 1603 ("Action ended 19:33:00: StopServices. Return value 1.`n" + $viewerLog) }
 Reject { Assert-LateFailure 0 $good }
 Reject { Assert-LateFailure 1603 ("CustomAction WixFailWhenDeferred returned actual error code 1603`n" +
     $good.Replace('CustomAction WixFailWhenDeferred','CustomAction Transfer')) }
@@ -90,4 +97,53 @@ function Test-PairedHeartbeat {
     }
 }
 Test-PairedHeartbeat
+
+# Run the real probe with a simulated service. A lab-assisted recovery is a failure
+# even if the resulting service would pass every other health check.
+function Test-Rollback([bool]$Paired, [string]$RestoredState) {
+    $sid = 'station'
+    $fixture = @{ starts=0; state='Running'; next=0; checks=0; snapshots=0; pid=42; refused=0 }
+    function Stop-ProbeService { throw 'Service stopped before a transaction' }
+    function Assert-ViewerRefusal($Paired) {
+        if ((Service).State -ne 'Running') { throw 'Refusal started with a stopped service' }
+        $fixture.refused++
+    }
+    function Get-ServiceProduct { if ($fixture.next) { 'new' } else { 'old' } }
+    function Get-UpgradeSnapshot {
+        $fixture.snapshots++
+        $copy = [ordered]@{} + $baseline
+        if ($Paired) { $copy.principal = $sid }
+        else { $copy.fresh = 'folder'; $copy.principal = '' }
+        $copy
+    }
+    function Transaction($package, [switch]$InjectFailure, [switch]$Remove) {
+        if ($package -ne 'next' -or $fixture.state -ne 'Running') { throw 'Pre-stop or wrong package' }
+        $fixture.pid++
+        if ($InjectFailure) { $fixture.state = $RestoredState; return }
+        if (!$Remove) { $fixture.next++; $fixture.state = 'Running' }
+    }
+    function Assert-Version($Version) { if ($Version -ne '0.2.0') { throw 'Wrong original version' } }
+    function Service { @{ State=$fixture.state; ProcessId=$fixture.pid } }
+    function Start-Service { $fixture.starts++; $fixture.state = 'Running' }
+    function Healthy($Version, $IsPaired, $Registration='0.2.0') {
+        $want = if ($fixture.next) { '0.2.1' } else { '0.2.0' }
+        if ($fixture.state -notin 'Running','Start Pending' -or $IsPaired -ne $Paired -or
+            $Version -ne '0.2.0' -or $Registration -ne $want) { throw 'Wrong health check' }
+        $fixture.state = 'Running'
+        $fixture.checks++
+    }
+    function Assert-Absent {}
+    function Test-Path { $false }
+    try { Invoke-UpgradeProbe $Paired }
+    catch {
+        if ($RestoredState -ne 'Stopped' -or $_.Exception.Message -cne 'Rollback did not start the original service' -or
+            $fixture.starts -or $fixture.next -or $fixture.checks) { throw }
+        return
+    }
+    if ($fixture.starts -or $RestoredState -eq 'Stopped') { throw 'Accepted lab-assisted rollback' }
+    if ($fixture.refused -ne 1 -or $fixture.next -ne 1 -or $fixture.checks -ne 2 -or $fixture.snapshots -ne 3) { throw 'Skipped upgrade proof' }
+}
+foreach ($pairedCase in $false,$true) {
+    foreach ($stateCase in 'Stopped','Start Pending','Running') { Test-Rollback $pairedCase $stateCase }
+}
 Write-Host 'upgrade probes passed'

@@ -23,10 +23,10 @@ before stopping anything. It waits up to 12 seconds for the asynchronous
 poll while checking both processes. A missing or stale record is reported
 separately from an invalid or unreadable record. This is a local write
 before any network request, not evidence of a successful download.
-With network egress blocked, stopped upgrade snapshots still compare
+With network egress blocked, live upgrade snapshots still compare
 directory identity, permissions and stable state; only the heartbeat
-timestamp may change. The lab parks both paired directories
-before testing a fresh install. A [separate worker in the same run](../update-lab.md) tests signed
+timestamp may change. The lab runs the fresh upgrade first and parks both fresh directories
+before installing the paired fixture. Only the final trial creates held jobs. A [separate worker in the same run](../update-lab.md) tests signed
 offers and fallback with disposable keys. It cannot supply MSI binaries.
 
 Before the Windows recovery steps, a Rust test validates the bundled pair
@@ -49,7 +49,7 @@ never passes: the first failed action must be BlockBusy with result 3.
 A safe but unexplained refusal allows the remaining tests to report, not
 a pass. Logs stay on the disposable runner. The summary reports encoding,
 exclusive read attempts, known action names, error numbers and property
-presence, not free text. Only after both jobs pass does CI upload service.msi
+presence, not free text. Only after all jobs pass does CI upload service.msi
 and SHA256SUMS, without keys, tickets, logs or station files. It does not
 sign or publish a release. The portable contract tests
 are `node --test tests/service-msi.test.mjs tests/trial-channel.test.mjs`.
@@ -85,10 +85,11 @@ The preflight evaluates the linked condition with Windows Installer
 [without changing machine state](https://learn.microsoft.com/en-us/windows/win32/msi/installer-openpackage)
 and checks the action order before compiling the applications.
 
-For both a migrated station and a fresh installation, the lab stops the
-idle service, attempts a major upgrade with a [deferred failure](https://docs.firegiant.com/wix3/customactions/wixfailwhendeferred/),
-checks rollback and tries again without the fault. The lab explicitly starts
-the restored service if Windows left it stopped. This is not an updater test.
+For both a fresh and a migrated station, the lab leaves the service
+running and attempts a major upgrade with a [deferred failure](https://docs.firegiant.com/wix3/customactions/wixfailwhendeferred/),
+checks rollback and tries again without the fault. The [outgoing MSI](rollback.md)
+must start the restored service itself. The lab observes availability, never
+repairs it. The engine fallback test runs independently on the updater VM.
 The private `next.msi` changes **only the package number** to 0.2.1 and
 contains the test action. The embedded image and health version remain
 0.2.0. Only the original 0.2.0 MSI is eligible for the lab artifact.

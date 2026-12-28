@@ -1,3 +1,40 @@
+# Run only against a restricted preflight session. Evaluate the outgoing
+# product's linked condition without executing an installer action.
+function Assert-LinkedRollback($session) {
+    $sequence = $session.ReadSequence()
+    $previous = 0
+    foreach ($action in 'InstallInitialize','RemoveExistingProducts','RestartPreviousService','StopServices','DeleteServices') {
+        if ($sequence[$action] -le $previous) { throw "Invalid rollback sequence for $action" }
+        $previous = $sequence[$action]
+    }
+
+    $condition = $session.ReadRollbackCondition()
+    $owner = $session.ReadProductCode()
+    $upgrade = '{752438E2-B798-4054-9D78-A16DAF65CC9F2}'
+    $account = 'NT SERVICE\GourmelyPrint'
+    $image = '"C:\Program Files\GourmelyPrint Bridge\print-bridge.exe" --service'
+    $session.SetProperty('ExpectedImage', $image)
+    $session.SetProperty('ExpandableImage', '#%' + $image)
+    function Check-Restart($label, $installed, $upgrading, $remove, $product, $user, $command, $expected) {
+        $session.SetProperty('Installed', $installed)
+        $session.SetProperty('UPGRADINGPRODUCTCODE', $upgrading)
+        $session.SetProperty('REMOVE', $remove)
+        $session.SetProperty('SERVICEPRODUCT', $product)
+        $session.SetProperty('SERVICEACCOUNT', $user)
+        $session.SetProperty('EXISTINGSERVICE', $command)
+        if ($session.EvaluateCondition($condition) -ne $expected) { throw "Unexpected rollback guard: $label" }
+    }
+    Check-Restart outgoing 1 $upgrade ALL $owner $account $image 1
+    Check-Restart expandable 1 $upgrade ALL $owner $account ('#%' + $image) 1
+    Check-Restart incoming '' $upgrade ALL $owner $account $image 0
+    Check-Restart uninstall 1 '' ALL $owner $account $image 0
+    Check-Restart maintenance 1 $upgrade '' $owner $account $image 0
+    Check-Restart unmarked 1 $upgrade ALL '' $account $image 0
+    Check-Restart other-product 1 $upgrade ALL $upgrade $account $image 0
+    Check-Restart other-account 1 $upgrade ALL $owner 'LocalSystem' $image 0
+    Check-Restart other-image 1 $upgrade ALL $owner $account '"C:\Other\print-bridge.exe" --service' 0
+}
+
 # Logs are private. Never send a line, property value or exception containing one to CI.
 function Read-LabLog([string]$Path, [int]$Attempts = 40) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -40,7 +77,7 @@ function Get-LabResults([string]$Log) {
 }
 
 function Get-LabDiagnostics([string]$Log) {
-    $known = 'BlockBusy WixCloseApplications FindRelatedProducts AppSearch LaunchConditions CostInitialize FileCost CostFinalize ValidateProductID InstallValidate InstallInitialize RemoveExistingProducts InstallFiles InstallServices StartServices StopServices DeleteServices RemoveFiles UndoTransfer Transfer Provision UndoRestore Restore RegisterProduct PublishProduct InstallFinalize ExecuteAction INSTALL'
+    $known = 'BlockBusy CheckServiceIdle WixCloseApplications FindRelatedProducts AppSearch LaunchConditions CostInitialize FileCost CostFinalize ValidateProductID InstallValidate InstallInitialize RemoveExistingProducts InstallFiles InstallServices StartServices RestartPreviousService StopServices DeleteServices RemoveFiles UndoTransfer Transfer Provision UndoRestore Restore RegisterProduct PublishProduct InstallFinalize ExecuteAction INSTALL'
     $failed = @(Get-LabResults $Log | Where-Object { $_.Groups['code'].Value -eq '3' } | Select-Object -Last 8 | ForEach-Object {
         $name = $_.Groups['action'].Value
         if ($name -cin $known.Split(' ')) { $name } else { 'other' }
