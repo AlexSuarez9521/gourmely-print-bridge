@@ -76,7 +76,10 @@ try {
         if (!$candidate.signature -or $candidate.sequence -ne $n -or
             $candidate.signature -cne (Get-Content "$work/0.2.1.exe.sig" -Raw).Trim()) { throw "Wrong image: $mode" }
     }
-    Reject { Signer sign -f "$work/missing.key" '--password=' "$work/1.json" }
+    $diagnostic = ''
+    try { Signer sign -f "$work/missing.key" '--password=' "$work/1.json" }
+    catch { $diagnostic = $_.Exception.Message }
+    if ($diagnostic -cne 'Disposable signer failed') { throw 'Unexpected signer diagnostic' }
 } finally {
     [IO.Directory]::Delete($work, $true)
 }

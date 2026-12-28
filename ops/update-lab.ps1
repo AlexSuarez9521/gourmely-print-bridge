@@ -28,10 +28,7 @@ function Signer {
     # Do not forward any CLI output, including from key generation.
     $PSNativeCommandUseErrorActionPreference = $false
     & node $cli signer @args *> $null
-    if ($LASTEXITCODE) {
-        $step = if ($args[0] -ceq 'generate') { 'generate' } else { 'sign' }
-        throw "Disposable signer failed ($step, exit $LASTEXITCODE)"
-    }
+    if ($LASTEXITCODE) { throw 'Disposable signer failed' }
 }
 
 function Write-LabSignature([ValidateSet('trusted','foreign')]$KeyName, [string]$Path) {
