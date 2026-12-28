@@ -20,8 +20,8 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - uses: dtolnay/rust-toolchain@stable
-      - run: node --test tests/update-lab.test.mjs
       - run: npm ci
+      - run: node --test tests/update-lab.test.mjs
       - run: npm run build
       - name: Exercise signed offers, an unresponsive trial and recovery
         shell: pwsh

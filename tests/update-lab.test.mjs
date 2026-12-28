@@ -18,6 +18,11 @@ test('updater rehearsal has one branch, read-only checkout and no publication', 
   assert.match(lab, /cargo build --release --locked --bin print-bridge --features tauri\/custom-protocol,service-lab/);
   assert.match(lab, /GOURMELY_LAB_FAIL = '1'/);
   assert.match(lab, /signer @args \*> \$null/);
+  assert.ok(source.indexOf('npm ci') < source.indexOf('node --test'));
+  assert.doesNotMatch(lab, /-p ''/);
+  assert.match(lab, /Assert-UpdateRunner [^]*Clear-LabSignerEnvironment\s+Private-Directory \$work[^]*Signer generate/);
+  const preflight = lab.indexOf("Write-LabSignature 'trusted' $probe");
+  assert.ok(preflight > lab.indexOf('Signer generate') && preflight < lab.indexOf('Build-Engine $version'));
 });
 
 test('only the session-zero supervisor runs the update loop and gates the worker', () => {

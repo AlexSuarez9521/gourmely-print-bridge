@@ -10,6 +10,15 @@ function Assert-UpdateRunner($Runner, [bool]$Windows) {
     }
 }
 
+# Process only. Passing PowerShell null to the .NET string overload can
+# leave an empty option present; the CLI then rejects a separate key file.
+function Clear-LabSignerEnvironment {
+    foreach ($name in 'TAURI_SIGNING_PRIVATE_KEY','TAURI_SIGNING_PRIVATE_KEY_PATH','TAURI_SIGNING_PRIVATE_KEY_PASSWORD','GOURMELY_LAB_FAIL') {
+        if (Test-Path -LiteralPath "Env:$name") { Remove-Item -LiteralPath "Env:$name" -ErrorAction Stop }
+        if (Test-Path -LiteralPath "Env:$name") { throw 'Could not isolate disposable signer' }
+    }
+}
+
 function Assert-UpdateRecord($Record, $Sequence, $Digest, $Version, $Blocked) {
     if ($Record.feed -isnot [array] -or $Record.feed.Count -ne 2 -or
         $Record.feed[0] -isnot [long] -or $Record.feed[0] -ne $Sequence -or

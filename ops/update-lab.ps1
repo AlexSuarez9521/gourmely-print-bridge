@@ -26,8 +26,19 @@ function Private-Directory($path) {
 }
 function Signer {
     # Do not forward any CLI output, including from key generation.
+    $PSNativeCommandUseErrorActionPreference = $false
     & node $cli signer @args *> $null
-    if ($LASTEXITCODE) { throw 'Disposable signer failed' }
+    if ($LASTEXITCODE) {
+        $step = if ($args[0] -ceq 'generate') { 'generate' } else { 'sign' }
+        throw "Disposable signer failed ($step, exit $LASTEXITCODE)"
+    }
+}
+
+function Write-LabSignature([ValidateSet('trusted','foreign')]$KeyName, [string]$Path) {
+    # One complete option: legacy Windows argument passing drops a standalone
+    # empty string and lets the following filename become the password.
+    Signer sign -f "$work/$KeyName.key" '--password=' $Path
+    if (!(Get-Item -LiteralPath "$Path.sig" -ErrorAction Stop).Length) { throw 'Empty lab signature' }
 }
 
 function Build-Engine($version) {
@@ -44,7 +55,7 @@ function Prepare-Feed([int]$Sequence, $Version, [switch]$WrongManifest, [switch]
     if (!$offer.stopped) {
         $file = "$work/$Version.exe"
         $key = if ($WrongImage) { 'foreign' } else { 'trusted' }
-        Signer sign -f "$work/$key.key" -p '' $file
+        Write-LabSignature $key $file
         $target = if ($Excluded) { [guid]::NewGuid().ToString() } else { $station }
         $offer += @{
             stations=@($target); minimum_version='0.2.0'; version=$Version; arch='x86_64'
@@ -56,7 +67,7 @@ function Prepare-Feed([int]$Sequence, $Version, [switch]$WrongManifest, [switch]
     $json = "$work/$Sequence.json"
     $offer | ConvertTo-Json -Compress | Set-Content $json -Encoding utf8NoBOM
     $key = if ($WrongManifest) { 'foreign' } else { 'trusted' }
-    Signer sign -f "$work/$key.key" -p '' $json
+    Write-LabSignature $key $json
     Copy-Item $json "$feed/service.json" -Force
     Copy-Item "$json.sig" "$feed/service.json.sig" -Force
     $script:digests[$Sequence] = (Get-FileHash $json).Hash.ToLowerInvariant()
@@ -131,15 +142,17 @@ if ($identity -notmatch '^S-1-5-21-\d+-\d+-\d+-\d+$' -or $env:ProgramData -ne 'C
 foreach ($path in $root,$data,$updates,$feed,$work,'HKLM:\SOFTWARE\GourmelyPrint\Migration') {
     if (Test-Path -LiteralPath $path) { throw 'Existing bridge data; refusing rehearsal' }
 }
-foreach ($name in 'TAURI_SIGNING_PRIVATE_KEY','TAURI_SIGNING_PRIVATE_KEY_PATH','TAURI_SIGNING_PRIVATE_KEY_PASSWORD','GOURMELY_LAB_FAIL') {
-    [Environment]::SetEnvironmentVariable($name, $null, 'Process')
-}
+Clear-LabSignerEnvironment
 Private-Directory $work
-foreach ($name in 'trusted','foreign') { Signer generate --ci -p '' -w "$work/$name.key" }
+foreach ($name in 'trusted','foreign') { Signer generate --ci '--password=' -w "$work/$name.key" }
 $env:GOURMELY_LAB_PUBLIC_KEY = (Get-Content "$work/trusted.key.pub" -Raw).Trim()
 if (!$env:GOURMELY_LAB_PUBLIC_KEY -or $env:GOURMELY_LAB_PUBLIC_KEY -ceq (Get-Content "$work/foreign.key.pub" -Raw).Trim()) {
     throw 'Expected independent disposable keys'
 }
+# Fail before compiling the three engines or registering a service.
+$probe = Join-Path $work 'signing probe.json'
+'{"stopped":true}' | Set-Content -LiteralPath $probe -Encoding utf8NoBOM
+Write-LabSignature 'trusted' $probe
 $env:CARGO_TARGET_DIR = Join-Path $work 'target'
 Push-Location "$PSScriptRoot/../src-tauri"
 try {
