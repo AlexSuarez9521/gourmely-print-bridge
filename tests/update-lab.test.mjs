@@ -18,6 +18,11 @@ test('updater rehearsal has one branch, read-only checkout and no publication', 
   assert.match(lab, /cargo build --release --locked --bin print-bridge --features tauri\/custom-protocol,service-lab/);
   assert.match(lab, /GOURMELY_LAB_FAIL = '1'/);
   assert.match(lab, /signer @args \*> \$null/);
+  assert.ok(source.indexOf('npm ci') < source.indexOf('node --test'));
+  assert.doesNotMatch(lab, /-p ''/);
+  assert.match(lab, /Assert-UpdateRunner [^]*Clear-LabSignerEnvironment\s+Private-Directory \$work[^]*Signer generate/);
+  const preflight = lab.indexOf("Write-LabSignature 'trusted' $probe");
+  assert.ok(preflight > lab.indexOf('Signer generate') && preflight < lab.indexOf('Build-Engine $version'));
 });
 
 test('only the session-zero supervisor runs the update loop and gates the worker', () => {
@@ -32,6 +37,24 @@ test('only the session-zero supervisor runs the update loop and gates the worker
   assert.doesNotMatch(lookup, /load_for_service|protect_data_dir|verify_service_dir/);
   assert.match(engine, /require_service_user\(\)\?;[^]*hold_at_boot\(\);[^]*start\(\)\?;[^]*serve_control\(/);
   assert.match(engine, /#\[cfg\(feature = "service-lab"\)\]\s+if option_env!\("GOURMELY_LAB_FAIL"\)/);
+});
+
+test('the hosted updater requires the real Windows publication probe before service creation', () => {
+  const lab = readFileSync(new URL('ops/update-lab.ps1', cwd), 'utf8');
+  assert.match(lab, /cargo test --release --locked --lib windows_acl::handoff::tests::runtime_pin_allows_publication_but_not_root_replacement -- --exact --nocapture[^]*test result: ok\. 1 passed; 0 failed;[^]*Build-Engine \$version/);
+  assert.match(lab, /Id=\(6490\.\.6513\)/);
+});
+
+test('updater failures expose only lab stage codes and independently sampled readiness', () => {
+  const lab = readFileSync(new URL('ops/update-lab.ps1', cwd), 'utf8');
+  const trace = readFileSync(new URL('src-tauri/src/update_trace.rs', cwd), 'utf8');
+  const checks = readFileSync(new URL('ops/update-lab-checks.ps1', cwd), 'utf8');
+  assert.match(lab, /while \(\$timer\.Elapsed\.TotalSeconds -lt 90\)[^]*Get-LabProgress \$version \$sequence[^]*Get-LabStages[^]*throw "Timeout waiting for \$version at sequence \$sequence/);
+  assert.match(trace, /#\[cfg\(all\(windows, feature = "service-lab", not\(test\)\)\)\]\s*fn publish/);
+  assert.doesNotMatch(trace, /format!|eprintln!|println!|Command::|std::fs/);
+  const ids = [...trace.matchAll(/^\s+\w+ = (6\d{3}),/gm)].map(found => found[1]);
+  assert.ok(ids.length >= 10 && new Set(ids).size === ids.length);
+  for (const id of ids) assert.ok(checks.includes(id + "='"), 'Missing lab decoder: ' + id);
 });
 
 function invoke(path) {

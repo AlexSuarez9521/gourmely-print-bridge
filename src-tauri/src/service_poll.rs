@@ -3,6 +3,7 @@
 use crate::{
     service_update::Store,
     update_policy::{quiet_window, Manifest},
+    update_trace::Stage,
 };
 use std::{
     io,
@@ -93,9 +94,11 @@ impl Client {
         let path = std::path::Path::new(r"C:\ProgramData\GourmelyPrintLabFeed").join(name);
         let mut bytes = Vec::new();
         std::fs::File::open(path)
+            .inspect_err(|e| Stage::Read.failed(e))
             .map_err(|_| "missing fixture")?
             .take(limit + 1)
             .read_to_end(&mut bytes)
+            .inspect_err(|e| Stage::Read.failed(e))
             .map_err(|_| "unreadable fixture")?;
         if bytes.len() as u64 > limit {
             return Err("oversized fixture");
@@ -135,11 +138,16 @@ impl Client {
 // lock. A hung poll cannot keep it from restoring a responsive engine.
 async fn refresh(client: &Client, store: &Mutex<Store>, key: &str) -> Option<Manifest> {
     let state = store.lock().ok()?.state.clone();
-    let offer = client.manifest(key, now(), state.floor()).await.ok()?;
+    let offer = client
+        .manifest(key, now(), state.floor())
+        .await
+        .inspect_err(|_| Stage::Manifest.mark())
+        .ok()?;
     store
         .lock()
         .ok()?
         .observe(offer.sequence, &offer.digest)
+        .inspect_err(|e| Stage::Floor.failed(e))
         .ok()?;
     Some(offer)
 }
@@ -155,10 +163,12 @@ pub(crate) fn poll(
     store
         .lock()
         .map_err(|_| io::Error::other("update lock failed"))?
-        .heartbeat(now())?;
+        .heartbeat(now())
+        .inspect_err(|e| Stage::Heartbeat.failed(e))?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .build()?;
+        .build()
+        .inspect_err(|e| Stage::Runtime.failed(e))?;
     Ok(runtime.block_on(async {
         let client = Client::new().ok()?;
         let offer = refresh(&client, store, key).await?;
@@ -173,7 +183,11 @@ pub(crate) fn poll(
         if !window.permits(minute(), Instant::now(), Some(true)) {
             return None;
         }
-        let bytes = client.image(&offer, key).await.ok()?;
+        let bytes = client
+            .image(&offer, key)
+            .await
+            .inspect_err(|_| Stage::Image.mark())
+            .ok()?;
         // Any change of offer (including a signed pause) cancels this
         // switch. A bad response cannot authorize cached work.
         let fresh = refresh(&client, store, key).await?;
@@ -195,6 +209,24 @@ pub(crate) fn poll(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heartbeat_failure_reports_a_numeric_stage_without_contacting_the_feed() {
+        let missing = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let store = Mutex::new(Store::open(&missing).unwrap());
+        let window = Window {
+            boot: Instant::now(),
+            catch_up_until: None,
+        };
+        let result = poll(&store, "", "", window, || unreachable!(), || unreachable!());
+        let error = result.err().expect("no parent for the heartbeat");
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            crate::update_trace::LAST_STAGE.take(),
+            Some((6501, error.raw_os_error().unwrap() as u16))
+        );
+        assert!(store.lock().unwrap().state.last_alive.is_none());
+    }
 
     #[test]
     fn signed_offer_must_still_be_current_when_the_queue_is_clear() {

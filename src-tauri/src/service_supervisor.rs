@@ -5,6 +5,7 @@ use crate::{
     service_process::Worker,
     service_update::{self, Image, Store},
     service_watch::{switch, Cutover},
+    update_trace::Stage,
 };
 use std::{
     fs::File,
@@ -36,11 +37,20 @@ struct Installation {
 
 impl Installation {
     fn open(platform: &Platform) -> Option<Self> {
-        let (path, root) = (platform.directory)().ok()?;
-        let key = service_poll::public_key()?;
+        let (path, root) = (platform.directory)()
+            .inspect_err(|e| Stage::Directory.failed(e))
+            .ok()?;
+        let Some(key) = service_poll::public_key() else {
+            Stage::Trust.mark();
+            return None;
+        };
         Some(Self {
             baseline_only: AtomicBool::new(false),
-            store: Mutex::new(Store::open(&path).ok()?),
+            store: Mutex::new(
+                Store::open(&path)
+                    .inspect_err(|e| Stage::Store.failed(e))
+                    .ok()?,
+            ),
             key,
             _root: root,
         })
@@ -255,11 +265,13 @@ pub(crate) fn run(
     stop: impl Fn() -> bool,
     stopping: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
+    Stage::Started.mark();
     let mut installed = Installation::open(&platform);
     let mut worker = match &mut installed {
         Some(install) => match install.boot() {
             Ok(worker) => worker,
-            Err(_) => {
+            Err(error) => {
+                Stage::Fallback.failed(&error);
                 // Storage failure cannot take the immutable MSI baseline down.
                 installed = None;
                 activate(start_base()?)?
@@ -334,6 +346,7 @@ pub(crate) fn run(
                         live: true,
                     };
                     if let Err(error) = switch(&mut change) {
+                        Stage::Switch.failed(&error);
                         if !change.live {
                             return Err(error);
                         }
@@ -357,6 +370,7 @@ pub(crate) fn run(
                     .spawn(move || {
                         let station = station().unwrap_or_default();
                         let proposal = if station.is_empty() {
+                            Stage::Station.mark();
                             None
                         } else {
                             service_poll::poll(
@@ -371,6 +385,7 @@ pub(crate) fn run(
                         };
                         (station, proposal)
                     })
+                    .inspect_err(|e| Stage::Thread.failed(e))
                     .ok();
                 next = Instant::now() + Duration::from_secs(300);
             }
@@ -384,6 +399,19 @@ pub(crate) fn run(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn directory_denial_preserves_the_baseline_fallback_and_the_os_code() {
+        let platform = Platform {
+            directory: || Err(io::Error::from_raw_os_error(5)),
+            station: || unreachable!(),
+            clocks: || unreachable!(),
+            minute: || unreachable!(),
+            queues: || unreachable!(),
+        };
+        assert!(Installation::open(&platform).is_none());
+        assert_eq!(crate::update_trace::LAST_STAGE.take(), Some((6495, 5)));
+    }
 
     #[test]
     fn baseline_reap_does_not_require_a_previous_update() {

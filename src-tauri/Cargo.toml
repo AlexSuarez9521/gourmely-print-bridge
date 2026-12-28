@@ -15,7 +15,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [features]
-service-lab = []
+service-lab = ["windows-sys/Win32_System_EventLog"]
 
 [dependencies]
 # Tauri core

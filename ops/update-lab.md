@@ -22,6 +22,33 @@ higher signed sequence reoffering the failed version. The SCM supervisor
 must remain the same throughout. The log reports observed intervals, not
 a guarantee against future retries.
 
+If the 90-second wait expires, the run still fails. Its final sample reports
+the supervisor, listener, expected engine health, update record, positive
+heartbeat and matching signed sequence plus digest separately. A sample
+is not evidence of continuous availability or a fresh heartbeat.
+`unknown` means that particular observation failed.
+
+Before building the three engines, the Windows test compares the short
+migration pin and the service's runtime directory pin on the same volume.
+The old result is diagnostic only. The runtime pin must deny renaming the
+root while permitting first and subsequent heartbeat publication, feed
+persistence and staging an inert slot. After it closes, the rename must
+succeed. This is a filesystem check under the runner account, not proof
+of success under the service account. The signed exercise still follows.
+
+Only the Windows `service-lab` build reports fixed stage IDs 6490–6513
+to the local Application log (source `GourmelyUpdaterLab`). It passes
+a numeric category for a Windows error when available, zero otherwise.
+Stages 6510–6513 separate temporary creation, writing, flushing and
+replacement. Windows [error 32](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-)
+means a sharing violation, not which handle conflicted.
+The [event source](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-registereventsourcew)
+is not installed. The runner reads distinct codes since startup, newest
+first, and never prints event messages or station data. Stages can
+include earlier intentional rejections. A missing event is not proof of
+success. No event or sample substitutes for the signed record or changes
+an update decision.
+
 The lab uses a 12-second idle period and a simulated 04:00. It does not
 establish production timing, a missed-window cold boot, an expired
 certificate on Windows, a real network feed, a live station, physical
