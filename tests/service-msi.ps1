@@ -8,6 +8,22 @@ function Reject($action) {
 
 [xml]$xml = Get-Content ops/msi/service.wxs -Raw
 $product = $xml.Wix.Product
+# AppSearch must set the very same public property read by LaunchConditions.
+$searches = @($product.SelectNodes("*[local-name()='Property'][*[local-name()='RegistrySearch']]"))
+Check ($searches.Count -eq 1)
+foreach ($prop in $searches) {
+    Check ($prop.Id -cmatch '^[A-Z_][A-Z_0-9]*$')
+    Check ($prop.Secure -ceq 'yes')
+}
+$guard = $searches[0]
+Check ($guard.Id -ceq 'EXISTINGSERVICE' -and $guard.RegistrySearch.Win64 -ceq 'yes' -and
+    $guard.RegistrySearch.Root -ceq 'HKLM' -and $guard.RegistrySearch.Name -ceq 'ImagePath' -and
+    $guard.RegistrySearch.Key -ceq 'SYSTEM\CurrentControlSet\Services\GourmelyPrint')
+$conditions = @($product.Condition | Where-Object InnerText -ceq "Installed OR NOT $($guard.Id)")
+Check ($conditions.Count -eq 1)
+foreach ($reference in [regex]::Matches($xml.OuterXml, '(?i)\bEXISTINGSERVICE\b')) {
+    Check ($reference.Value -ceq $guard.Id)
+}
 Check ($product.UpgradeCode -eq '12baec8a-ee4c-5a9a-ab76-9574525c0beb' -and
     $product.MajorUpgrade.Schedule -eq 'afterInstallInitialize' -and $product.Language -eq '3082')
 $folder = $product.Directory.Directory | Where-Object Id -ceq ProgramFiles64Folder

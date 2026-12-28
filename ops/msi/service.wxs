@@ -9,11 +9,11 @@
     <MajorUpgrade Schedule="afterInstallInitialize" MigrateFeatures="no"
                   DowngradeErrorMessage="Ya está instalada una versión más reciente." />
     <Condition Message="Se requiere Windows de 64 bits con reversión habilitada.">VersionNT64 AND NOT RollbackDisabled</Condition>
-    <Property Id="ExistingService">
+    <Property Id="EXISTINGSERVICE" Secure="yes">
       <RegistrySearch Id="RegisteredImage" Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\GourmelyPrint"
                       Name="ImagePath" Type="raw" Win64="yes" />
     </Property>
-    <Condition Message="Ya existe el servicio GourmelyPrint.">Installed OR NOT ExistingService</Condition>
+    <Condition Message="Ya existe el servicio GourmelyPrint.">Installed OR NOT EXISTINGSERVICE</Condition>
     <Property Id="ARPNOMODIFY" Value="1" />
     <Property Id="ARPNOREPAIR" Value="1" />
 
