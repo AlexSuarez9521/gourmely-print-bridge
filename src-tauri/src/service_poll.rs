@@ -310,6 +310,11 @@ impl Client {
             now,
             floor,
         )
+        .inspect_err(|&why| match why {
+            "update manifest replay" => Stage::Replay.mark(),
+            "signature rejected" => Stage::ManifestSignature.mark(),
+            _ => {}
+        })
     }
 
     async fn image(&self, offer: &Manifest, key: &str) -> Result<Vec<u8>, &'static str> {
@@ -317,7 +322,11 @@ impl Client {
             crate::update_feed::image_name(std::env::consts::ARCH)?,
             offer.size,
         )?;
-        offer.verify_image(&bytes, key)?;
+        offer.verify_image(&bytes, key).inspect_err(|&why| {
+            if why == "signature rejected" {
+                Stage::ImageSignature.mark();
+            }
+        })?;
         Ok(bytes)
     }
 }

@@ -30,6 +30,9 @@ pub(crate) enum Stage {
     Write = 6511,
     Flush = 6512,
     Replace = 6513,
+    Replay = 6514,
+    ManifestSignature = 6515,
+    ImageSignature = 6516,
 }
 
 impl Stage {

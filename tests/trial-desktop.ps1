@@ -1,3 +1,4 @@
+param($Readback, $Info, $Account)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $script:trace=@()
@@ -245,4 +246,53 @@ foreach ($name in 'cocina','CaJa','TIRILLA 58') {
 $script:queue='Unused A'
 $script:submitted=$null
 Busy { Get-TrialQueueBaseline }
+# Drive the actual return controller, including the terminal marker. In the
+# VM, use the real task properties already validated by Get-OwnedLaunch.
+# The cashier, viewer, schedule/start, listener, health and storage stay fake.
+. "$PSScriptRoot/../ops/trial/flow.ps1"
+if ($Readback) {
+    $sid=$Account.Sid
+    $session.Sid=$sid
+    $session.Account=$Account.Account
+    $original.Sid=$sid
+    $resolved=$sid
+    $taskResult=$Info.LastTaskResult
+    $ranAt=$Info.LastRunTime
+    function Resolve-TrialAccountSid($Name) {
+        if ($Name -ne $session.Account.Split('\')[-1]) { throw 'Wrong account' }
+        $resolved
+    }
+    function Register-ScheduledTask($TaskName,$Action,$Settings,$Principal,$Description) {
+        $script:registrations++
+        $script:task=[pscustomobject]@{
+            TaskName=$TaskName;Description=$Description;Actions=$Readback.Actions
+            Principal=$Readback.Principal;Triggers=$Readback.Triggers;State=$Readback.State
+        }
+    }
+}
+$marks=@{returning=$true}
+function Read-TrialPlan { [pscustomobject]@{ Desktop=$original;Deadline='1' } }
+function Test-TrialMark($Name) { $marks.ContainsKey($Name) }
+function Set-TrialMark($Name) { $marks[$Name]=$true }
+function Stop-ReturnClock { $marks['disarmed']=$true }
+function Open-TrialGate { [IO.MemoryStream]::new() }
+function Open-TrialLaunchGate { [IO.MemoryStream]::new() }
+function Assert-InstallerIdle {}
+function Get-TrialEdition { 'legacy' }
+function Assert-PreviousRestored {}
+function Assert-TrialHistory([switch]$Restored) { Check $Restored.IsPresent }
+function Invoke-TrialMsi { throw 'No installer in the desktop fixture' }
+$count=1; $viewer=$true; $ticks=-200; $afterRegister=''; $trace=@()
+$starts=0; $registrations=0; $healthyChecks=0
+Reject { Invoke-TrialReturn -Timer }
+Check ($marks['machine-restored'] -and !$marks['done'] -and !$marks['disarmed'])
+Check ($starts -eq 0 -and $registrations -eq 0 -and 'wait-listener' -in $trace)
+# The cashier closes the viewer during observation on the next clock tick.
+$ticks=0
+Invoke-TrialReturn -Timer 6>$null
+Check ($marks['done'] -and $marks['disarmed'] -and $marks['desktop-requested'])
+Check ($starts -eq 1 -and !$task -and $registrations -eq 1 -and $healthyChecks -ge 4)
+Invoke-TrialReturn -Timer 6>$null
+Check ($starts -eq 1 -and 'verified' -in $trace)
+if ($Readback) { Write-Host 'Simulated cashier and viewer: one request, verified twice, done' }
 Write-Host 'Desktop probes passed'

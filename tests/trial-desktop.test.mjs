@@ -49,3 +49,37 @@ test('offline desktop recovery, process identity, scheduler, queues and no user'
   assert.equal(run.status, 0, run.stderr + run.stdout);
   assert.equal(run.stdout.trim(), 'Desktop probes passed');
 });
+
+test('the hosted scheduler readback drives viewer and cashier recovery to done without launching a task', () => {
+  const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const harness = read('ops/msi/trial-lab.ps1');
+  assert.match(harness, /Get-OwnedLaunch \$probe[\s\S]+0x41303[\s\S]+trial-desktop\.ps1" -Readback \$entry -Info \$info -Account \$account[\s\S]+Unregister-ScheduledTask/);
+  const testSource = read('tests/trial-desktop.ps1');
+  assert.match(testSource, /Invoke-TrialReturn -Timer[\s\S]+?\$marks\['done'\]/);
+  assert.match(testSource, /Simulated cashier and viewer: one request, verified twice, done/);
+});
+
+test('Windows task readback: an observed bare user is accepted, prior task execution is not', () => {
+  for (const result of [0x41303, 0]) {
+    const run = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', String.raw`
+      $ErrorActionPreference='Stop'
+      $account=@{Sid='S-1-5-21-9-8-7-1234';Account='VM\operator'}
+      $readback=@{
+        Principal=@{UserId='operator';LogonType='Interactive';RunLevel='Limited'}
+        Actions=@(@{Execute='C:\Program Files\GourmelyPrint Bridge\print-bridge.exe'
+          Arguments=$null;WorkingDirectory='C:\Program Files\GourmelyPrint Bridge'})
+        Triggers=$null;State='Ready'
+      }
+      $info=@{LastTaskResult=${result};LastRunTime=[datetime]'1999-11-30'}
+      & ./tests/trial-desktop.ps1 -Readback $readback -Info $info -Account $account
+    `], { cwd: new URL('../', import.meta.url), timeout: 15000, encoding: 'utf8' });
+    assert.ifError(run.error);
+    if (result === 0) {
+      assert.notEqual(run.status, 0);
+      assert.match(run.stderr, /Trial desktop return could not be verified/);
+    } else {
+      assert.equal(run.status, 0, run.stdout + run.stderr);
+      assert.match(run.stdout, /Simulated cashier and viewer: one request, verified twice, done/);
+    }
+  }
+});

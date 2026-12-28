@@ -122,4 +122,7 @@ is best effort and never contains raw exception text. Do not distribute it.
 
 Both numbered CAJA probes advance eight lines before the cut. A hosted VM
 checks bytes, two unchanged unrelated jobs, a blocked CAJA job and scheduler
-readback only. It cannot prove physical output or interactive login.
+readback. A second probe feeds that registration into the return path with
+a simulated signed-in user. An open viewer must block the launch. Closing it
+allows one launch request, and the next check must not request another.
+This does not exercise a real cashier token, desktop launch or physical output.

@@ -19,11 +19,15 @@ temporary signing keys never belong in that package.
 
 The expected sequence is a signed stop, a foreign manifest, a foreign image
 inside a trusted manifest, an excluded station and a successful update.
-The lab then looks for the unresponsive second slot and measures the time
+For the same station the lab publishes the next image under a signed pause.
+It verifies the persisted sequence and digest and the unchanged running
+engine, then resumes by signing the same version with a higher sequence.
+The lab looks for the unresponsive second slot and measures the time
 until the first slot returns with a new PID. It checks the same healthy PID
 and the recorded failure floor over two 18-second intervals, including a
 higher signed sequence reoffering the failed version. The SCM supervisor
-must remain the same throughout. The log reports observed intervals, not
+must remain the same throughout. Finally it offers the old signed manifest
+and signature byte for byte. The higher floor and engine must not change. The log reports observed intervals, not
 a guarantee against future retries.
 
 If the 90-second wait expires, the run still fails. Its final sample reports
@@ -40,9 +44,13 @@ persistence and staging an inert slot. After it closes, the rename must
 succeed. This is a filesystem check under the runner account, not proof
 of success under the service account. The signed exercise still follows.
 
-Only the Windows `service-lab` build reports fixed stage IDs 6490–6513
+Only the Windows `service-lab` build reports fixed stage IDs 6490–6516
 to the local Application log (source `GourmelyUpdaterLab`). It passes
 a numeric category for a Windows error when available, zero otherwise.
+Each refusal requires a heartbeat newer than the post-publication sample
+and an Application event from GourmelyUpdaterLab with a newer record ID.
+The required event is 6514 for replay, 6515 for a foreign manifest signature
+and 6516 for a foreign image signature. An unavailable log fails the check.
 Stages 6510–6513 separate temporary creation, writing, flushing and
 replacement. Windows [error 32](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-)
 means a sharing violation, not which handle conflicted.

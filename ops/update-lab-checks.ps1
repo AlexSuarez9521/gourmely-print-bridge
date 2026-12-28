@@ -46,6 +46,9 @@ function Format-LabStage($Event) {
         6511='write-temp'
         6512='flush-temp'
         6513='replace'
+        6514='replay-rejected'
+        6515='manifest-signature'
+        6516='image-signature'
     }
     if ($Event.ProviderName -cne 'GourmelyUpdaterLab' -or !$names.ContainsKey($Event.Id)) { return }
     if ($null -eq $Event.Task) { return "$($names[$Event.Id]):0" }

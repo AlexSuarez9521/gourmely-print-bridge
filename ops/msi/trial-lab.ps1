@@ -54,6 +54,8 @@ try {
     Write-Host "Interactive readback: identity=$form state=$($entry.State) result=$($info.LastTaskResult)"
     if ($entry.State -ne 'Ready' -or $info.LastTaskResult -ne 0x41303 -or
         $info.LastRunTime -ge [datetime]'2000-01-01') { throw 'Unexpected never-run evidence' }
+    # Script scope isolates all test doubles; the real task is never started.
+    & "$PSScriptRoot/../../tests/trial-desktop.ps1" -Readback $entry -Info $info -Account $account
 } finally {
     Unregister-ScheduledTask -TaskPath '\' -TaskName $probe -Confirm:$false -ErrorAction Stop
 }

@@ -49,7 +49,7 @@ test('only the session-zero supervisor runs the update loop and gates the worker
 test('the hosted updater requires the real Windows publication probe before service creation', () => {
   const lab = readFileSync(new URL('ops/update-lab.ps1', cwd), 'utf8');
   assert.match(lab, /cargo test --release --locked --lib windows_acl::handoff::tests::runtime_pin_allows_publication_but_not_root_replacement -- --exact --nocapture[^]*test result: ok\. 1 passed; 0 failed;[^]*Build-Engine \$version/);
-  assert.match(lab, /Id=\(6490\.\.6513\)/);
+  assert.match(lab, /Id=\(6490\.\.6516\)/);
 });
 
 test('updater failures expose only lab stage codes and independently sampled readiness', () => {
@@ -90,10 +90,25 @@ test('the MSI run exercises the real timing policy, not only the accelerated lab
   for (const name of [
     'service_poll::tests::a_cold_boot_may_catch_up_but_a_live_machine_does_not',
     'service_poll::tests::service_hybrid_start_requires_an_independent_overnight_sleep_witness',
+    'service_poll::tests::service_overnight_resume_refreshes_before_the_first_heartbeat_only',
+    'service_poll::tests::service_recovers_mornings_only_for_verified_offset_changes',
     'service_mode::upgrade_guard::tests::refuse_viewers_unknown_owners_and_busy_or_unknown_queues',
     'maintenance::tests::service_close_needs_a_long_idle_after_the_last_print',
     'service_update::tests::service_restart_cannot_reuse_a_previous_evening_after_interrupted_update',
     'service_supervisor::tests::service_rechecks_the_spooler_after_staging',
   ]) assert.ok(source.includes(name), name);
   assert.match(source, /cargo test --release --locked --manifest-path src-tauri\/Cargo.toml --lib \$case -- --exact[^]*1 passed; 0 failed;/);
+});
+
+test('the Windows queue probe must not be inside a Unix-only test module', () => {
+  const file = new URL('src-tauri/src/service_supervisor.rs', cwd);
+  const supervisor = readFileSync(file, 'utf8').replaceAll('\r\n', '\n');
+  assert.match(supervisor, /#\[cfg\(test\)\]\s+mod tests \{\s+use super::\*;\s+#\[test\]\s+fn service_rechecks_the_spooler_after_staging/);
+});
+
+test('refusals require an observed poll and the matching rejection after publication', () => {
+  const lab = readFileSync(new URL('ops/update-lab.ps1', cwd), 'utf8').replaceAll('\r\n', '\n');
+  assert.match(lab, /Publish-LabOffer 7\nAssert-Stable [^\n]+ -Rejection 6514\n/);
+  assert.match(lab, /-WrongManifest\nAssert-Stable [^\n]+ -Rejection 6515\n/);
+  assert.match(lab, /-WrongImage\nAssert-Engine [^\n]+\nAssert-Stable [^\n]+ -Rejection 6516\n/);
 });

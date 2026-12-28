@@ -44,11 +44,41 @@ Reject { Assert-Engine 81 81 81 81 }
 # Extract the functions from the hosted file so this probe cannot drift to a copy.
 $tree = [Management.Automation.Language.Parser]::ParseFile(
     (Resolve-Path 'ops/update-lab.ps1').Path, [ref]$null, [ref]$issues)
-foreach ($fn in 'Signer','Write-LabSignature','Prepare-Feed','Get-LabProgress','Get-LabStages') {
+foreach ($fn in 'Signer','Write-LabSignature','Prepare-Feed','Publish-LabOffer','Assert-Stable','Get-LabProgress','Get-LabStages') {
     $definition = $tree.Find({param($node)
         $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $fn
     }, $false)
     if ($definition) { . ([scriptblock]::Create($definition.Extent.Text)) }
+}
+# A stopped poller can leave both PIDs and floors unchanged forever.
+& {
+    $supervisor=10
+    $digests=@{8='HASH'}
+    $probe=@{beats=0; polls=0; event=6514; cursor=41; source='GourmelyUpdaterLab'}
+    function Service { @{ProcessId=10} }
+    function Get-HealthyEngine { 11 }
+    function Start-Sleep { $probe.polls++ }
+    function Read-Record {
+        @{feed=@([long]8,'HASH'); active=@{version='0.2.1'; alternate=$false}
+          blocked_through='0.2.2'; last_alive=[long](100+$probe.polls*$probe.beats)}
+    }
+    function Get-WinEvent($LogName,$FilterHashtable,$MaxEvents,$ErrorAction) {
+        if ($LogName -eq 'Application') { return @{RecordId=40} }
+        if ($FilterHashtable.Id -ne 6514) { throw 'Unexpected event query' }
+        if ($probe.event) { [pscustomobject]@{ProviderName=$probe.source; Id=$probe.event; RecordId=$probe.cursor} }
+    }
+    function Replay { $probe.polls=0; Assert-Stable '0.2.1' 8 '0.2.2' 11 0 -Rejection 6514 }
+    Reject { Replay }
+    $probe.beats=1
+    Replay
+    $probe.cursor=40
+    Reject { Replay }
+    $probe.cursor=42; $probe.event=6504
+    Reject { Replay }
+    $probe.event=6514; $probe.source='another-app'
+    Reject { Replay }
+    $probe.event=0
+    Reject { Replay }
 }
 function Test-LabDiagnostics {
     # Only fixed stages and bounded numeric codes may reach the hosted log.
@@ -130,6 +160,27 @@ try {
         $candidate = Get-Content "$feed/service.json" -Raw | ConvertFrom-Json
         if (!$candidate.signature -or $candidate.sequence -ne $n -or
             $candidate.signature -cne (Get-Content "$work/0.2.1.exe.sig" -Raw).Trim()) { throw "Wrong image: $mode" }
+    }
+    # Use a single disposable image. The only admission change is the
+    # signed pause bit; the earlier signed bytes must be replayable verbatim.
+    Prepare-Feed 7 '0.2.1'
+    Prepare-Feed 8 '0.2.1' -Pause
+    Prepare-Feed 9 '0.2.1'
+    foreach ($seq in 7,8,9) {
+        $candidate = Get-Content "$work/$seq.json" -Raw | ConvertFrom-Json
+        if ($candidate.sequence -ne $seq -or $candidate.stopped -ne ($seq -eq 8) -or
+            $candidate.stations.Count -ne 1 -or $candidate.stations[0] -cne $station -or
+            $candidate.version -ne '0.2.1' -or !$candidate.signature -or
+            $candidate.sha256 -cne (Get-FileHash "$feed/service-x86_64.exe").Hash.ToLowerInvariant() -or
+            $digests[$seq] -cne (Get-FileHash "$work/$seq.json").Hash.ToLowerInvariant()) {
+            throw "Invalid staged offer $seq"
+        }
+    }
+    Publish-LabOffer 7
+    foreach ($suffix in 'json','json.sig') {
+        if ((Get-FileHash "$feed/service.$suffix").Hash -ne (Get-FileHash "$work/7.$suffix").Hash) {
+            throw 'Replay did not use the original signature and bytes'
+        }
     }
     $diagnostic = ''
     try { Signer sign -f "$work/missing.key" '--password=' "$work/1.json" }

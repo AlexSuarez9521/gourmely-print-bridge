@@ -46,7 +46,7 @@ function Build-Engine($version) {
     Copy-Item "$env:CARGO_TARGET_DIR/release/print-bridge.exe" "$work/$version.exe"
 }
 
-function Prepare-Feed([int]$Sequence, $Version, [switch]$WrongManifest, [switch]$WrongImage, [switch]$Excluded) {
+function Prepare-Feed([int]$Sequence, $Version, [switch]$WrongManifest, [switch]$WrongImage, [switch]$Excluded, [switch]$Pause) {
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     $offer = @{schema=1; sequence=$Sequence; issued_at=$now; expires_at=($now+3600); stopped=($null -eq $Version)}
     if (!$offer.stopped) {
@@ -61,13 +61,22 @@ function Prepare-Feed([int]$Sequence, $Version, [switch]$WrongManifest, [switch]
         }
         Copy-Item $file "$feed/service-x86_64.exe" -Force
     }
+    # The pause still names an otherwise eligible release. That way
+    # station/architecture filtering cannot explain a successful stop.
+    if ($Pause) { $offer.stopped = $true }
     $json = "$work/$Sequence.json"
     $offer | ConvertTo-Json -Compress | Set-Content $json -Encoding utf8NoBOM
     $key = if ($WrongManifest) { 'foreign' } else { 'trusted' }
     Write-LabSignature $key $json
+    $script:digests[$Sequence] = (Get-FileHash $json).Hash.ToLowerInvariant()
+    Publish-LabOffer $Sequence
+}
+
+function Publish-LabOffer([int]$Sequence) {
+    $json = "$work/$Sequence.json"
+    if ((Get-FileHash $json).Hash.ToLowerInvariant() -cne $digests[$Sequence]) { throw 'Changed lab manifest' }
     Copy-Item $json "$feed/service.json" -Force
     Copy-Item "$json.sig" "$feed/service.json.sig" -Force
-    $script:digests[$Sequence] = (Get-FileHash $json).Hash.ToLowerInvariant()
 }
 
 function Read-Record {
@@ -130,7 +139,7 @@ function Get-LabProgress($version, $sequence) {
 
 function Get-LabStages {
     try {
-        $events = @(Get-WinEvent -FilterHashtable @{LogName='Application'; Id=(6490..6513); StartTime=$traceStart} -ErrorAction Stop |
+        $events = @(Get-WinEvent -FilterHashtable @{LogName='Application'; Id=(6490..6516); StartTime=$traceStart} -ErrorAction Stop |
             Where-Object ProviderName -CEQ 'GourmelyUpdaterLab' |
             ForEach-Object { Format-LabStage $_ } | Select-Object -Unique)
         if ($events.Count) { return $events -join ',' }
@@ -157,13 +166,29 @@ function Wait-Active($version, $sequence, $blocked, $previous = 0) {
     throw "Timeout waiting for $version at sequence $sequence"
 }
 
-function Assert-Stable($version, $sequence, $blocked, $expected, $seconds) {
+function Assert-Stable($version, $sequence, $blocked, $expected, $seconds, [int]$Rejection=0) {
+    if ($Rejection) {
+        # Take the cursor after both fixture files have been published. A
+        # stopped poller must never satisfy this probe just by doing nothing.
+        $cursor = (Get-WinEvent -LogName Application -MaxEvents 1 -ErrorAction Stop).RecordId
+        $beat = (Read-Record).last_alive
+        if ($cursor -le 0 -or $beat -isnot [long] -or $beat -le 0) { throw 'Missing poll baseline' }
+    }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
         Start-Sleep -Seconds 2
         Assert-UpdateRecord (Read-Record) $sequence $digests[$sequence] $version $blocked
         Assert-Engine (Get-HealthyEngine $version) $expected (Service).ProcessId $supervisor
     } while ($timer.Elapsed.TotalSeconds -lt $seconds)
+    if ($Rejection) {
+        $now = Read-Record
+        Assert-UpdateRecord $now $sequence $digests[$sequence] $version $blocked
+        if ($now.last_alive -isnot [long] -or $now.last_alive -le $beat) { throw 'Poll heartbeat did not advance' }
+        $seen = @(Get-WinEvent -FilterHashtable @{LogName='Application'; Id=$Rejection} -MaxEvents 128 -ErrorAction Stop |
+            Where-Object { $_.ProviderName -ceq 'GourmelyUpdaterLab' -and $_.Id -eq $Rejection -and $_.RecordId -gt $cursor })
+        if (!$seen.Count) { throw "No new lab rejection event $Rejection" }
+        Write-Host "Observed rejection $Rejection after publication and a fresh heartbeat."
+    }
     Write-Host "$version stable across $($timer.ElapsedMilliseconds) ms, feed floor $sequence"
 }
 
@@ -242,11 +267,11 @@ $initial = Wait-Active '0.2.0' 1 $null
 Assert-Stable '0.2.0' 1 $null $initial 15
 
 Prepare-Feed 2 '0.2.1' -WrongManifest
-Assert-Stable '0.2.0' 1 $null $initial 12
+Assert-Stable '0.2.0' 1 $null $initial 12 -Rejection 6515
 Write-Host 'Foreign manifest: feed floor unchanged'
 Prepare-Feed 3 '0.2.1' -WrongImage
 Assert-Engine (Wait-Active '0.2.0' 3 $null) $initial (Service).ProcessId $supervisor
-Assert-Stable '0.2.0' 3 $null $initial 12
+Assert-Stable '0.2.0' 3 $null $initial 12 -Rejection 6516
 Write-Host 'Foreign image: no trial'
 Prepare-Feed 4 '0.2.1' -Excluded
 Assert-Engine (Wait-Active '0.2.0' 4 $null) $initial (Service).ProcessId $supervisor
@@ -256,19 +281,29 @@ Prepare-Feed 5 '0.2.1'
 $good = Wait-Active '0.2.1' 5 '0.2.1' $initial
 Assert-Stable '0.2.1' 5 '0.2.1' $good 15
 
+# Pause a valid next image for this exact station. Wait for its signed
+# sequence in durable state, not just an unchanged PID during a timeout.
+Prepare-Feed 6 '0.2.2' -Pause
+Assert-Engine (Wait-Active '0.2.1' 6 '0.2.1') $good (Service).ProcessId $supervisor
+Assert-Stable '0.2.1' 6 '0.2.1' $good 15
+Write-Host 'Signed pause persisted for this station; same engine. Resuming at the next sequence.'
 $timer = [Diagnostics.Stopwatch]::StartNew()
-Prepare-Feed 6 '0.2.2'
+Prepare-Feed 7 '0.2.2'
 do {
     Start-Sleep -Milliseconds 300
     $trial = Get-CimInstance Win32_Process -Filter "ParentProcessId=$supervisor AND Name='engine-b.exe'"
     if ($timer.Elapsed.TotalSeconds -gt 90) { throw 'Failed trial never started' }
 } until ($trial)
 if ($trial.ExecutablePath -ne "$updates\engine-b.exe" -or $trial.SessionId -ne 0) { throw 'Unexpected trial path or session' }
-$restored = Wait-Active '0.2.1' 6 '0.2.2' $good
+$restored = Wait-Active '0.2.1' 7 '0.2.2' $good
 Write-Host "Unresponsive trial to healthy fallback (including poll): $($timer.ElapsedMilliseconds) ms"
-Assert-Stable '0.2.1' 6 '0.2.2' $restored 18
-Prepare-Feed 7 '0.2.2'
-Assert-Engine (Wait-Active '0.2.1' 7 '0.2.2') $restored (Service).ProcessId $supervisor
 Assert-Stable '0.2.1' 7 '0.2.2' $restored 18
+Prepare-Feed 8 '0.2.2'
+Assert-Engine (Wait-Active '0.2.1' 8 '0.2.2') $restored (Service).ProcessId $supervisor
+Assert-Stable '0.2.1' 8 '0.2.2' $restored 18
+# A previously signed, byte-identical release cannot lower either floor.
+Publish-LabOffer 7
+Assert-Stable '0.2.1' 8 '0.2.2' $restored 15 -Rejection 6514
+Write-Host 'Older signed offer refused; same supervisor, engine, sequence and trial floor.'
 Stop-Service GourmelyPrint
 Write-Host 'Updater lab passed. Simulated clock, file feed and synthetic station; no reboot, live feed or physical printing.'

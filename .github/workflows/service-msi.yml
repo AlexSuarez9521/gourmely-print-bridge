@@ -93,6 +93,8 @@ jobs:
           foreach ($case in @(
             'service_poll::tests::a_cold_boot_may_catch_up_but_a_live_machine_does_not',
             'service_poll::tests::service_hybrid_start_requires_an_independent_overnight_sleep_witness',
+            'service_poll::tests::service_overnight_resume_refreshes_before_the_first_heartbeat_only',
+            'service_poll::tests::service_recovers_mornings_only_for_verified_offset_changes',
             'service_mode::upgrade_guard::tests::refuse_viewers_unknown_owners_and_busy_or_unknown_queues',
             'maintenance::tests::service_close_needs_a_long_idle_after_the_last_print',
             'service_update::tests::service_restart_cannot_reuse_a_previous_evening_after_interrupted_update',

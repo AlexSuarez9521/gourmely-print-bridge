@@ -401,7 +401,7 @@ pub(crate) fn run(
     worker.stop()
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -412,6 +412,7 @@ mod tests {
         assert!(!confirm_empty(|| None));
     }
 
+    #[cfg(unix)]
     #[test]
     fn directory_denial_preserves_the_baseline_fallback_and_the_os_code() {
         let platform = Platform {
@@ -424,6 +425,7 @@ mod tests {
         assert_eq!(crate::update_trace::LAST_STAGE.take(), Some((6495, 5)));
     }
 
+    #[cfg(unix)]
     #[test]
     fn baseline_reap_does_not_require_a_previous_update() {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
@@ -462,6 +464,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn recovery_does_not_require_a_writable_record_after_reaping() {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
@@ -487,6 +490,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_late_hang_reaps_the_worker_and_persists_the_previous_slot() {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
