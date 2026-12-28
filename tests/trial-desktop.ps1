@@ -27,7 +27,7 @@ $health = [pscustomobject]@{ok=$true;version='0.1.9';configuration_security=$nul
     local_print_intents=[pscustomobject]@{ok=$true}}
 $count=1; $listener=12; $queues=1; $jobs=0; $stops=0; $starts=0; $task=$null; $registrations=0; $badQueues=$false
 $service=$false; $limited=$true; $loggedIn=$true
-function Start-Sleep { }
+function Start-Sleep($Milliseconds) { Advance-Clock $Milliseconds }
 function Get-Process { $process }
 function Get-CimInstance($ClassName,$Filter) {
     if ($ClassName -eq 'Win32_Service') { if ($service) { 'running' }; return }
@@ -55,6 +55,17 @@ $issues = $null
 [void][Management.Automation.Language.Parser]::ParseFile((Resolve-Path ./ops/trial/desktop.ps1).Path,[ref]$null,[ref]$issues)
 Check ($issues.Count -eq 0)
 . ./ops/trial/desktop.ps1
+$script:clock=$null
+$script:autoAt=0
+function Start-TrialObservation {
+    $script:clock=[pscustomobject]@{Elapsed=[timespan]::Zero}
+    $script:clock
+}
+function Advance-Clock($Milliseconds) {
+    if ($script:clock) {
+        $script:clock.Elapsed=$script:clock.Elapsed.Add([timespan]::FromMilliseconds($Milliseconds))
+    }
+}
 function Get-CashierShell { if ($loggedIn) { $session } }
 function Get-LegacyHash { $digest }
 function Get-LegacyStatus { $health }
@@ -124,7 +135,9 @@ function Resolve-TrialAccountSid($Account) {
 }
 function Get-ScheduledTaskInfo { [pscustomobject]@{LastRunTime=$script:ranAt;LastTaskResult=$script:taskResult} }
 function Get-LegacyStatus { $script:healthyChecks++; $health }
-function Start-Sleep {
+function Start-Sleep($Milliseconds) {
+    Advance-Clock $Milliseconds
+    if ($script:autoAt -and $script:ticks+1 -eq $script:autoAt) { $script:count++ }
     $script:ticks++
     if ($script:viewer -and $script:ticks -ge 3) { $script:count=0;$script:viewer=$false }
     if ($script:waitForListener -gt 0) { $script:waitForListener-- }
@@ -136,6 +149,7 @@ function Get-NetTCPConnection {
 }
 function Register-ScheduledTask($TaskName,$Action,$Settings,$Principal,$Description) {
     $script:registrations++
+    if ($script:clock -and $script:clock.Elapsed.TotalSeconds -lt 8) { throw 'Early fallback' }
     $Principal.UserId='fixture'
     $script:task=[pscustomobject]@{TaskName=$TaskName;Actions=@($Action);Principal=$Principal;Description=$Description;Triggers=$null;State='Ready'}
     if ($afterRegister -eq 'viewer') { $script:count=1; $script:viewer=$true }
@@ -147,6 +161,12 @@ function Start-ScheduledTask {
 }
 function Test-TrialMark($name) { if ($name -ne 'desktop-requested') {throw 'Unexpected mark'}; $script:request }
 function Set-TrialMark($name) { if ($name -ne 'desktop-requested') {throw 'Unexpected mark'}; $script:request=$true }
+# The ordinary logon entry appears 7.5 s after observation begins. It wins
+# without even registering a second launcher. No wall-clock sleep in mocks.
+$script:autoAt=15
+Check (Restore-TrialDesktop $original)
+Check ($count -eq 1 -and !$task -and !$request -and $starts -eq 0 -and $registrations -eq 0)
+$script:autoAt=0; $count=0; $ticks=0
 Check (Restore-TrialDesktop $original)
 Check ($starts -eq 1 -and $registrations -eq 1 -and !$task -and $request)
 # A different SID must never start, remove or accept that task.

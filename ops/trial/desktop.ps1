@@ -233,6 +233,8 @@ function Request-TrialDesktop($Name,$Cashier,$Exe,$Desktop) {
     } catch { Write-TrialDiagnostic $stage $_; throw }
 }
 
+function Start-TrialObservation { [Diagnostics.Stopwatch]::StartNew() }
+
 function Restore-TrialDesktop {
     [CmdletBinding()]param([Parameter(Mandatory)]$Desktop)
     $stage='preflight'
@@ -253,7 +255,7 @@ function Restore-TrialDesktop {
         $name = "GourmelyPrint-Trial019-$($Desktop.Hash.Substring(0,20))-$([int]$Desktop.ProcessId)"
         # The return gate serializes the operator and clock. Neither a same-name
         # viewer nor a Start request proves the pinned desktop is serving.
-        $timer=[Diagnostics.Stopwatch]::StartNew()
+        $timer=Start-TrialObservation
         $empty=0; $requested=$false; $healthy=$null
         for ($i=0; $i -lt 50 -and $timer.Elapsed.TotalSeconds -lt 25; $i++) {
             if ($i) { Start-Sleep -Milliseconds 500 }
@@ -263,7 +265,9 @@ function Restore-TrialDesktop {
             if ($processes.Count -gt 1 -or $listeners.Count -gt 1) { throw 'Ambiguous desktop' }
             if (!$processes.Count -and !$listeners.Count) {
                 $empty++
-                if ($empty -ge 2 -and !$requested) {
+                # Preserve the original eight-second logon grace even when
+                # two empty observations happen much sooner.
+                if ($timer.Elapsed.TotalSeconds -ge 8 -and $empty -ge 2 -and !$requested) {
                     $result = Request-TrialDesktop $name $cashier $exe $Desktop
                     $requested = $result -ne 'observe'
                     $empty=0
