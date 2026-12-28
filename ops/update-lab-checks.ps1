@@ -1,10 +1,9 @@
-# Mirrors the hosted-only boundary in lab-handover.ps1, but the exact branch
-# is different. Do not weaken the executable-only rehearsal's guard.
+# Only the combined lab push. Never run on the former updater-only branch.
 function Assert-UpdateRunner($Runner, [bool]$Windows) {
     if (!$Windows -or $PSVersionTable.PSVersion.Major -lt 7 -or
         $Runner['GITHUB_ACTIONS'] -cne 'true' -or $Runner['LAB_ENVIRONMENT'] -cne 'github-hosted' -or
         $Runner['GITHUB_REPOSITORY'] -cne 'AlexSuarez9521/gourmely-print-bridge' -or
-        $Runner['GITHUB_REF'] -cne 'refs/heads/lab/m649-updater-020' -or
+        $Runner['GITHUB_REF'] -cne 'refs/heads/lab/m649-combined' -or
         $Runner['GITHUB_EVENT_NAME'] -cne 'push' -or $Runner['RUNNER_OS'] -cne 'Windows') {
         throw 'Disposable hosted updater runner required'
     }

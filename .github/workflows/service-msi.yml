@@ -33,8 +33,13 @@ jobs:
           . ./candidate/ops/msi/preflight.ps1
           ./candidate/ops/msi/lab.ps1 -BusyOnly
 
-  msi:
+  # Use the caller's exact commit, with disposable keys on a separate VM.
+  updater:
     needs: busy
+    uses: ./.github/workflows/service-update-lab.yml
+
+  msi:
+    needs: [busy, updater]
     if: "!cancelled() && github.repository == 'AlexSuarez9521/gourmely-print-bridge'"
     runs-on: windows-latest
     timeout-minutes: 65
@@ -55,7 +60,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Check installer contracts
         working-directory: candidate
-        run: node --test tests/service-msi.test.mjs tests/trial-channel.test.mjs
+        run: node --test tests/service-msi.test.mjs tests/trial-channel.test.mjs tests/trial-desktop.test.mjs tests/trial-flow.test.mjs tests/trial-history.test.mjs
       - name: Build stock 0.1.9 and service MSI, exercise Windows handle sharing
         shell: pwsh
         env:
@@ -102,7 +107,7 @@ jobs:
         run: ./ops/msi/lab.ps1
 
       - name: Preserve the exact service package after rollback
-        if: success() && needs.busy.result == 'success'
+        if: success() && needs.busy.result == 'success' && needs.updater.result == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: service-msi-combined-lab-only

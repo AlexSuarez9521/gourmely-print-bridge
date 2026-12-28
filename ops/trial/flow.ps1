@@ -22,12 +22,14 @@ function Invoke-TrialInstall {
     $original = Get-TrialDesktop
     Assert-ReturnImage $original.Hash
     if (!$original.Connected) { throw 'Desktop is offline.' }
-    Assert-LegacyIdle
+    $baseline = @(Get-TrialQueueBaseline)
+    Assert-LegacyIdle $baseline
     $before = Get-TrialBootWitness
     Save-TrialHistory
     $record = [pscustomobject]@{
         Id = [guid]::NewGuid().ToString('D')
         Desktop = $original
+        Jobs = $baseline
         Boot = [string]$before.BootUtc.Ticks
         Deadline = [string]((Get-TrialTicks) + [TimeSpan]::FromMinutes(15).Ticks)
     }
@@ -37,7 +39,7 @@ function Invoke-TrialInstall {
     Assert-TrialHistory -Restored -Unchanged
     # Acquire only after the initial idle check. The desktop rechecks
     # idleness under the lock before stopping the pinned process.
-    Stop-TrialDesktop -Desktop $original -AcquireStop { Enter-TrialWindow $record }
+    Stop-TrialDesktop -Desktop $original -Baseline $baseline -AcquireStop { Enter-TrialWindow $record }
     Assert-TrialHistory -Restored -Unchanged
     # The launch lease is separate from the return lock. A return either
     # fences a not-yet-started installer or sees the registered service.
@@ -53,6 +55,7 @@ function Invoke-TrialInstall {
     Wait-TrialService
     Assert-TrialHistory
     if ((Test-TrialQueues) -ne $true) { throw 'Queue check failed.' }
+    Assert-LegacyIdle $baseline
     Assert-TrialWindow $record
     Set-TrialMark 'installed'
     Write-Host 'Service healthy and paired; queues opened without a document. Return clock active.'
@@ -66,7 +69,7 @@ function Invoke-TrialPaper([int]$number) {
     Assert-PreviousCashier $record.Desktop.Sid
     Wait-TrialService
     Assert-TrialHistory
-    Assert-LegacyIdle
+    Assert-LegacyIdle $record.Jobs
     $witness = Get-TrialBootWitness
     if ($number -eq 1 -and $witness.BootUtc.Ticks -ne [long]$record.Boot) { throw 'Unexpected restart.' }
     if ($number -eq 2 -and ($witness.BootUtc.Ticks -le [long]$record.Boot -or !$witness.NoInteractiveUser)) {
@@ -91,8 +94,38 @@ function Invoke-TrialPaper([int]$number) {
     Write-Host "CAJA $number acknowledged. A person must confirm the single paper. Never repeat it."
 }
 
+# A blocked spooler must not strand the service. The bridge returns no spooler
+# id; only observe CAJA after a numbered attempt. Never remove or restart a job.
+function Start-TrialQueueReader {
+    $info = [Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
+    $info.UseShellExecute = $false
+    $info.Arguments = @'
+-NoProfile -NonInteractive -Command "try { for ($i=0; $i -lt 10; $i++) { if (!(Get-PrintJob -PrinterName CAJA -ErrorAction Stop)) { exit 0 }; Start-Sleep -Milliseconds 500 }; exit 1 } catch { exit 2 }"
+'@
+    [Diagnostics.Process]::Start($info)
+}
+
+function Wait-TrialPaper {
+    $reader = Start-TrialQueueReader
+    try {
+        if (!$reader.WaitForExit(8000)) {
+            $reader.Kill()
+            return $false
+        }
+        return ($reader.ExitCode -eq 0)
+    } finally { $reader.Dispose() }
+}
+
 function Invoke-TrialReturn([switch]$Timer) {
     $record = Read-TrialPlan
+    if (!$Timer) {
+        foreach ($number in 1,2) {
+            if (Test-TrialMark "paper$number-unconfirmed") {
+                Write-Warning "CAJA $number unconfirmed at return. Check the queue and paper; never repeat." -WarningAction Continue
+            }
+        }
+    }
     if (Test-TrialMark 'done') { Stop-ReturnClock; return }
     if ($Timer -and !(Test-TrialMark 'returning') -and (Get-TrialTicks) -lt [long]$record.Deadline) {
         if (!(Test-TrialMark 'armed')) {
@@ -121,7 +154,15 @@ function Invoke-TrialReturn([switch]$Timer) {
         # interrupt an unsettled transaction in either case.
         Assert-InstallerIdle
         if ((Get-TrialEdition) -eq 'service') {
-            Assert-LegacyIdle
+            $attempt = if (Test-TrialMark 'paper2-start') { 2 } elseif (Test-TrialMark 'paper1-start') { 1 }
+            if ($attempt) {
+                try { $empty = Wait-TrialPaper } catch { $empty = $false }
+                if ($empty -ne $true) {
+                    Write-Warning "CAJA $attempt unconfirmed. Returning anyway. Check the queue and paper; never repeat." -WarningAction Continue
+                    try { Set-TrialMark "paper$attempt-unconfirmed" } catch { Write-Warning 'Could not save the warning.' -WarningAction Continue }
+                }
+            }
+            Assert-InstallerIdle
             Invoke-TrialMsi remove
         }
         if ((Get-TrialEdition) -eq 'absent') {
@@ -133,13 +174,15 @@ function Invoke-TrialReturn([switch]$Timer) {
         Assert-TrialHistory -Restored
         if ((Get-LegacyHash) -ne $record.Desktop.Hash) { throw 'Unexpected desktop image.' }
         Set-TrialMark 'machine-restored'
+        Write-TrialDiagnostic 'machine'
         if (!(Restore-TrialDesktop -Desktop $record.Desktop)) {
             Write-Host '0.1.9 restored on disk. Waiting for the original user to sign in.'
             return
         }
-        Assert-TrialHistory -Restored
+        try { Assert-TrialHistory -Restored } catch { Write-TrialDiagnostic 'history' $_; throw }
         Set-TrialMark 'done'
-        Stop-ReturnClock
+        Write-TrialDiagnostic 'verified'
+        try { Stop-ReturnClock } catch { Write-TrialDiagnostic 'clock' $_; throw }
         Write-Host '0.1.9 running as the original user. Check relay separately when online.'
     } finally { $gate.Dispose() }
 }

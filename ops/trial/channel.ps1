@@ -92,7 +92,7 @@ public sealed class TrialChannel : IDisposable {
         return "trial-" + trial.ToString("N") + "-" + number;
     }
     public static string Ticket(int number, Guid trial, string id) {
-        string text = "\u001b@PRUEBA - NO PREPARAR " + number + "\n\n\n\n\u001dV\u0001";
+        string text = "\u001b@PRUEBA - NO PREPARAR " + number + new string('\n', 8) + "\u001dV\u0001";
         var data = Convert.ToBase64String(Encoding.ASCII.GetBytes(text));
         return "{\"op\":\"print\",\"printer\":\"CAJA\",\"id\":\"" + id +
                "\",\"printIntentId\":\"" + Intent(number, trial) + "\",\"data\":\"" + data + "\"}";

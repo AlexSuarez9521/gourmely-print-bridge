@@ -92,7 +92,7 @@ test('only the tested MSI and its checksum leave a green disposable lab', () => 
   assert.match(workflow, /hosted_windows_queue -- --ignored --exact[\s\S]+1 passed/);
   const upload = workflow.indexOf('uses: actions/upload-artifact@');
   assert.ok(upload > workflow.indexOf('run: ./ops/msi/lab.ps1'));
-  assert.match(workflow, /if: success\(\) && needs\.busy\.result == 'success'\s+uses: actions\/upload-artifact/);
+  assert.match(workflow, /if: success\(\) && needs\.busy\.result == 'success' && needs\.updater\.result == 'success'\s+uses: actions\/upload-artifact/);
   assert.equal(workflow.match(/uses: actions\/upload-artifact/g)?.length, 1);
   assert.deepEqual(workflow.slice(upload).split('path: |')[1].trim().split(/\s+/), [
     '${{', 'runner.temp', '}}/service.msi', '${{', 'runner.temp', '}}/SHA256SUMS',

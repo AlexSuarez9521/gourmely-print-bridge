@@ -98,6 +98,7 @@ foreach ($n in 1,2) {
     $ticket = $last | ConvertFrom-Json
     $text = [Text.Encoding]::ASCII.GetString([Convert]::FromBase64String($ticket.data))
     Check ($ticket.op -ceq 'print' -and $ticket.printer -ceq 'CAJA' -and $text.Contains("PRUEBA - NO PREPARAR $n"))
+    Check ($text -ceq ([char]27 + "@PRUEBA - NO PREPARAR $n" + ("`n"*8) + [char]29 + 'V' + [char]1))
     Check ($ticket.printIntentId -ceq "trial-$($id.ToString('N'))-$n")
 }
 $ack = '{"id":"nonce","ok":true,"jobId":0,"printIntentId":"intent"}'

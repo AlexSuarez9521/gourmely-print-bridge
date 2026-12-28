@@ -12,10 +12,13 @@ foreach ($path in 'ops/update-lab.ps1', 'ops/update-lab-checks.ps1') {
 . ./ops/update-lab-checks.ps1
 $hosted = @{
     GITHUB_ACTIONS = 'true'; LAB_ENVIRONMENT = 'github-hosted'; RUNNER_OS = 'Windows'
-    GITHUB_REF = 'refs/heads/lab/m649-updater-020'; GITHUB_EVENT_NAME = 'push'
+    GITHUB_REF = 'refs/heads/lab/m649-combined'; GITHUB_EVENT_NAME = 'push'
     GITHUB_REPOSITORY = 'AlexSuarez9521/gourmely-print-bridge'
 }
 Assert-UpdateRunner $hosted $true
+$split = $hosted.Clone()
+$split.GITHUB_REF = 'refs/heads/lab/m649-updater-020'
+Reject { Assert-UpdateRunner $split $true }
 Reject { Assert-UpdateRunner $hosted $false }
 foreach ($field in $hosted.Keys) {
     $bad = $hosted.Clone()

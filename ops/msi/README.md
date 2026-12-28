@@ -1,8 +1,11 @@
 # Windows service MSI rehearsal
 
 **Disposable Windows lab only.** This combined build on `lab/m649-combined`
-is distinct from the earlier trial kit. Do not substitute its binary or
-scripts for a supervised trial. The artifact is for lab verification only.
+uses one commit for the MSI, all nine trial scripts and the updater lab.
+The Windows rehearsal hashes the scripts at staging. Compare only with
+this checkout: the channel must verify the supervisor and its engine,
+not just one process as in the earlier return rehearsal. Never mix kits.
+The artifact is for lab verification only.
 The immutable MSI supervisor runs as `NT SERVICE\GourmelyPrint` in session 0.
 Its direct child, the same image with `--engine`, owns port 8181. The channel
 checks both processes, the listener and the established peer before sending
@@ -23,8 +26,8 @@ before any network request, not evidence of a successful download.
 With network egress blocked, stopped upgrade snapshots still compare
 directory identity, permissions and stable state; only the heartbeat
 timestamp may change. The lab parks both paired directories
-before testing a fresh install. Signed downloads and fallback require the
-[separate update rehearsal](../update-lab.md).
+before testing a fresh install. A [separate worker in the same run](../update-lab.md) tests signed
+offers and fallback with disposable keys. It cannot supply MSI binaries.
 
 Before the Windows recovery steps, a Rust test validates the bundled pair
 with its clock past expiry. It passes the resulting error to the local TLS
@@ -96,3 +99,26 @@ must not do so.
 References: [WiX major upgrades](https://docs.firegiant.com/wix3/howtos/updates/major_upgrade/),
 [service registration and recovery](https://docs.firegiant.com/wix3/howtos/general/install_windows_service/),
 [process detection](https://docs.firegiant.com/wix3/xsd/util/closeapplication/).
+
+### Supervised return (trial kit only)
+
+After sign-in, close the read-only service status dialog. A process name is
+not proof that the desktop is printing. The clock keeps checking for the
+original limited session, pinned image, sole loopback listener, pairing and
+healthy ledgers, even offline. It gives logon startup priority. It can request
+one interactive start, never an elevated launch. A persistent viewer or an
+ambiguous owner blocks launch; do not kill processes or repeat paper.
+
+Inspect `return.log` inside the protected trial directory as an administrator.
+Each record has UTC time, a fixed stage, source line and numeric HRESULT
+(zeroes for milestones). Use the matching staged script, not another build.
+`machine` is only disk recovery; `wait-signin`, `wait-process` or
+`wait-listener` are not success. `task-principal` means identity could not
+be confirmed; `task-start` with line 0 means a request, not readiness.
+`probe-*` identifies a failed check. Check for `done` and clock removal
+separately; confirm relay connectivity when back online. This bounded log
+is best effort and never contains raw exception text. Do not distribute it.
+
+Both numbered CAJA probes advance eight lines before the cut. A hosted VM
+checks bytes, two unchanged unrelated jobs, a blocked CAJA job and scheduler
+readback only. It cannot prove physical output or interactive login.

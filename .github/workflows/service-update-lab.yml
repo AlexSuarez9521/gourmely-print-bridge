@@ -1,7 +1,6 @@
 name: Windows service updater rehearsal
 on:
-  push:
-    branches: [lab/m649-updater-020]
+  workflow_call:
 
 permissions:
   contents: read

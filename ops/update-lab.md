@@ -1,7 +1,9 @@
 # Windows updater rehearsal
 
-The branch workflow `service-update-lab.yml` runs only on pushes to
-`lab/m649-updater-020` in this repository. Run
+A push to `lab/m649-combined` runs the installer and trial kit together
+with the updater. The [local workflow call](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_iduses)
+uses the same commit on a fresh Windows VM. The updater no longer has
+an independent push trigger. Run
 `node --test tests/update-lab.test.mjs` for the portable guard and evidence
 checks. The Windows script refuses local execution.
 
@@ -11,7 +13,9 @@ initial engine), 0.2.1 (healthy) and 0.2.2 (unresponsive) separately. It uses
 a synthetic paired station, an empty virtual queue and the [signed feed
 format](signed-feed.md) under `C:\ProgramData\GourmelyPrintLabFeed`.
 The virtual service account has read access to the feed, not the signing keys.
-No installer, feed or binary is uploaded.
+This job uploads nothing. Only the installer job may retain its lab MSI
+and checksum, after every job has passed. The fault-injected engine and
+temporary signing keys never belong in that package.
 
 The expected sequence is a signed stop, a foreign manifest, a foreign image
 inside a trusted manifest, an excluded station and a successful update.

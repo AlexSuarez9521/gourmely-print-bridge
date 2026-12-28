@@ -7,7 +7,14 @@ const cwd = new URL('../', import.meta.url);
 
 test('updater rehearsal has one branch, read-only checkout and no publication', () => {
   const source = readFileSync(new URL('.github/workflows/service-update-lab.yml', cwd), 'utf8');
-  assert.match(source, /branches: \[lab\/m649-updater-020\]/);
+  const entry = readFileSync(new URL('.github/workflows/service-msi.yml', cwd), 'utf8');
+  assert.match(entry, /branches: \[lab\/m649-combined\]/);
+  assert.match(entry, /\n  updater:\s+needs: busy\s+uses: \.\/\.github\/workflows\/service-update-lab\.yml\s/);
+  assert.match(entry, /\n  msi:\s+needs: \[busy, updater\]/);
+  assert.match(entry, /success\(\) && needs\.busy\.result == 'success' && needs\.updater\.result == 'success'\s+uses: actions\/upload-artifact/);
+  assert.match(entry, /node --test tests\/service-msi\.test\.mjs tests\/trial-channel\.test\.mjs tests\/trial-desktop\.test\.mjs tests\/trial-flow\.test\.mjs tests\/trial-history\.test\.mjs/);
+  assert.match(source, /on:\s+workflow_call:\s+permissions:/);
+  assert.doesNotMatch(source, /^\s*(push|ref|secrets):/m);
   assert.match(source, /permissions:\s+contents: read\s+jobs:/);
   assert.match(source, /runs-on: windows-latest/);
   assert.match(source, /persist-credentials: false/);
