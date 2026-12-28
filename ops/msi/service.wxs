@@ -13,7 +13,26 @@
       <RegistrySearch Id="RegisteredImage" Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\GourmelyPrint"
                       Name="ImagePath" Type="raw" Win64="yes" />
     </Property>
-    <Condition Message="Ya existe el servicio GourmelyPrint.">Installed OR NOT EXISTINGSERVICE</Condition>
+    <Property Id="SERVICEACCOUNT" Secure="yes">
+      <RegistrySearch Id="RegisteredAccount" Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\GourmelyPrint"
+                      Name="ObjectName" Type="raw" Win64="yes" />
+    </Property>
+    <Property Id="SERVICEPRODUCT" Secure="yes">
+      <RegistrySearch Id="RegisteredProduct" Root="HKLM" Key="SOFTWARE\GourmelyPrint\Installer"
+                      Name="ServiceProduct" Type="raw" Win64="yes" />
+    </Property>
+    <!-- A related desktop is not evidence of service ownership. Raw RegLocator
+         prefixes REG_EXPAND_SZ with #% and leaves ordinary strings alone. -->
+    <SetProperty Id="ExpectedImage" Before="LaunchConditions" Sequence="both"
+                 Value="&quot;[ProgramFiles64Folder]GourmelyPrint Bridge\print-bridge.exe&quot; --service" />
+    <SetProperty Id="ExpandableImage" Before="LaunchConditions" Sequence="both"
+                 Value="#%&quot;[ProgramFiles64Folder]GourmelyPrint Bridge\print-bridge.exe&quot; --service" />
+    <Condition Message="No se pudo comprobar a quién pertenece el servicio GourmelyPrint.">
+      Installed OR (NOT EXISTINGSERVICE AND NOT SERVICEACCOUNT AND NOT SERVICEPRODUCT) OR
+      (SERVICEPRODUCT AND WIX_UPGRADE_DETECTED AND SERVICEPRODUCT = WIX_UPGRADE_DETECTED AND
+       SERVICEACCOUNT ~= "NT SERVICE\GourmelyPrint" AND EXISTINGSERVICE AND
+       (EXISTINGSERVICE ~= ExpectedImage OR EXISTINGSERVICE ~= ExpandableImage))
+    </Condition>
     <Property Id="ARPNOMODIFY" Value="1" />
     <Property Id="ARPNOREPAIR" Value="1" />
 
@@ -25,6 +44,8 @@
               <Shortcut Id="Viewer" Directory="ProgramMenuFolder" Name="GourmelyPrint Bridge"
                         WorkingDirectory="BridgeFolder" Advertise="yes" />
             </File>
+            <RegistryValue Root="HKLM" Key="SOFTWARE\GourmelyPrint\Installer"
+                           Name="ServiceProduct" Type="string" Value="[ProductCode]" />
             <ServiceInstall Id="Register" Name="GourmelyPrint" DisplayName="GourmelyPrint"
                             Type="ownProcess" Start="auto" ErrorControl="normal" Vital="yes"
                             Account="NT SERVICE\GourmelyPrint" Arguments="--service">
@@ -57,11 +78,11 @@
       <Custom Action="WixCloseApplications" Before="BlockBusy">NOT Installed</Custom>
       <Custom Action="BlockBusy" Before="InstallValidate">NOT Installed AND LegacyBusy</Custom>
       <!-- Queue the inverse first so a partially completed ACL change is covered. -->
-      <Custom Action="UndoRestore" After="StopServices">Installed AND $Bridge=2</Custom>
-      <Custom Action="Restore" After="UndoRestore">Installed AND $Bridge=2</Custom>
-      <Custom Action="UndoTransfer" After="InstallServices">NOT Installed AND $Bridge=3</Custom>
-      <Custom Action="Transfer" After="UndoTransfer">NOT Installed AND $Bridge=3 AND WIX_UPGRADE_DETECTED</Custom>
-      <Custom Action="Provision" After="Transfer">NOT Installed AND $Bridge=3 AND NOT WIX_UPGRADE_DETECTED</Custom>
+      <Custom Action="UndoRestore" After="StopServices">Installed AND $Bridge=2 AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="Restore" After="UndoRestore">Installed AND $Bridge=2 AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="UndoTransfer" After="InstallServices">NOT Installed AND $Bridge=3 AND NOT SERVICEPRODUCT</Custom>
+      <Custom Action="Transfer" After="UndoTransfer">NOT Installed AND $Bridge=3 AND NOT SERVICEPRODUCT AND WIX_UPGRADE_DETECTED</Custom>
+      <Custom Action="Provision" After="Transfer">NOT Installed AND $Bridge=3 AND NOT SERVICEPRODUCT AND NOT WIX_UPGRADE_DETECTED</Custom>
     </InstallExecuteSequence>
   </Product>
 </Wix>

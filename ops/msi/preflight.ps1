@@ -29,4 +29,5 @@ $wix = Resolve-LabWix (Join-Path $env:LOCALAPPDATA 'tauri')
 Write-Host "Tauri WiX compiler: $(Get-LabFileVersion (Join-Path $wix 'candle.exe'))"
 Push-Location candidate
 ./ops/msi/build.ps1 -Wix $wix -Exe $stub -OutputDirectory $probe
+./ops/msi/conditions.ps1 -Path (Join-Path $probe 'service.msi')
 Pop-Location

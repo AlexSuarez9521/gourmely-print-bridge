@@ -22,7 +22,7 @@ writes `service.msi`. Use only the Windows release binary. The product family
 comes from `tauri inspect wix-upgrade-code`. The service runs with
 `--service`; the Start menu shortcut passes no arguments and opens the viewer.
 Setup refuses a running desktop. After SCM registration, setup runs
-`service-transfer` before startup on upgrade. Only a fresh install gets
+`service-transfer` before startup when moving from the legacy desktop. Only a fresh install gets
 `service-provision`, which can create a missing directory. Its volume and
 file ID are checkpointed before publication; a migration without the
 original cashier checkpoint cannot silently uninstall. Removal stops the service, runs
@@ -31,9 +31,33 @@ its inverse for MSI rollback. No station data belongs to the MSI file table.
 
 Only the disposable hosted lab runs these packages. It checks a clean install,
 crash recovery, refusal while 0.1.9 runs, upgrade with synthetic settings and
-the time from service uninstall through healthy 0.1.9. It sends no jobs.
-This is not a reboot, physical queue, fault-injected MSI rollback or unattended
-update test. See [the separate ticket rehearsal](../service-lab.md).
+the time from service uninstall through healthy 0.1.9. The separate
+trial-kit rehearsal within the same job submits a synthetic till ticket to
+a disposable loopback receiver. It cannot prove a real reboot, physical
+output, cashier login or an unattended updater. See also [the executable
+handover rehearsal](../service-lab.md).
+
+## Service upgrades (lab only)
+
+The outgoing 0.2.0 MSI must already contain the upgrade-aware uninstall
+conditions. Previous lab builds are not upgrade bases. Setup records its
+product code under HKLM, outside the cashier identity checkpoint. A related
+desktop alone never authorizes taking over a service. If a service exists,
+the product code, service account and executable command must all match.
+The preflight evaluates the linked condition with Windows Installer
+[without changing machine state](https://learn.microsoft.com/en-us/windows/win32/msi/installer-openpackage)
+and checks the action order before compiling the applications.
+
+For both a migrated station and a fresh installation, the lab stops the
+idle service, attempts a major upgrade with a [deferred failure](https://docs.firegiant.com/wix3/customactions/wixfailwhendeferred/),
+checks rollback and tries again without the fault. The lab explicitly starts
+the restored service if Windows left it stopped. This is not an updater test.
+The private `next.msi` changes **only the package number** to 0.2.1 and
+contains the test action. The embedded image and health version remain
+0.2.0. Only the original 0.2.0 MSI is eligible for the lab artifact.
+Ordinary uninstall still restores the original owner; removal [as part of
+an upgrade](https://learn.microsoft.com/en-us/windows/win32/msi/upgradingproductcode)
+must not do so.
 
 References: [WiX major upgrades](https://docs.firegiant.com/wix3/howtos/updates/major_upgrade/),
 [service registration and recovery](https://docs.firegiant.com/wix3/howtos/general/install_windows_service/),

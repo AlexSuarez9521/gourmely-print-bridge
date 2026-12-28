@@ -109,3 +109,31 @@ test('fast busy pair first; an inconclusive refusal cannot publish even after a 
   assert.ok(lab.lastIndexOf('if (!$busyProved)') > lab.lastIndexOf('Healthy '));
   assert.ok(lab.lastIndexOf('if (!$busyProved)') < lab.indexOf('SHA256SUMS'));
 });
+
+test('the next MSI and fault injector stay in the hosted lab, never in the trial artifact', () => {
+  const lab = readContract('ops/msi/lab.ps1');
+  const yaml = readContract('.github/workflows/service-msi.yml');
+  assert.doesNotMatch(readContract('ops/msi/service.wxs'), /WixFailWhenDeferred|WIXFAILWHENDEFERRED/);
+  assert.match(yaml, /build-next\.ps1/);
+  assert.doesNotMatch(yaml.slice(yaml.indexOf('uses: actions/upload-artifact')), /next\.msi/i);
+  assert.match(lab, /Invoke-UpgradeProbe \$true[\s\S]+Invoke-UpgradeProbe \$false/);
+  assert.match(readContract('ops/msi/build-next.ps1'), /WixFailWhenDeferred/);
+});
+
+test('upgrade proof rejects unrelated MSI failures, early aborts and changed ownership', () => {
+  const probe = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', 'tests/service-upgrade.ps1'], {
+    cwd: new URL('../', import.meta.url), encoding: 'utf8', timeout: 10000,
+  });
+  assert.equal(probe.status, 0, probe.stderr + probe.stdout);
+  assert.match(probe.stdout, /upgrade probes passed/);
+});
+
+test('use Windows Installer itself on the linked guard without installing a foreign service', () => {
+  const probe = readContract('ops/msi/conditions.ps1');
+  assert.ok(probe.indexOf('Assert-LabRunner') > 0 && probe.indexOf('Assert-LabRunner') < probe.indexOf('OpenPackage('));
+  assert.match(probe, /OpenPackage\(\$Path, 1\)/);
+  assert.match(probe, /EvaluateCondition\(\$condition\)/);
+  assert.doesNotMatch(probe, /DoAction\(|InstallProduct\(|Start-Service/);
+  assert.match(probe, /foreign-account[\s\S]*foreign-image[\s\S]*wrong-product/);
+  assert.match(readContract('ops/msi/preflight.ps1'), /conditions\.ps1/);
+});

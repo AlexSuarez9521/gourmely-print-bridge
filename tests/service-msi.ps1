@@ -10,17 +10,29 @@ function Reject($action) {
 $product = $xml.Wix.Product
 # AppSearch must set the very same public property read by LaunchConditions.
 $searches = @($product.SelectNodes("*[local-name()='Property'][*[local-name()='RegistrySearch']]"))
-Check ($searches.Count -eq 1)
+Check ($searches.Count -eq 3)
 foreach ($prop in $searches) {
     Check ($prop.Id -cmatch '^[A-Z_][A-Z_0-9]*$')
     Check ($prop.Secure -ceq 'yes')
 }
-$guard = $searches[0]
+$guard = $searches | Where-Object Id -ceq 'EXISTINGSERVICE'
 Check ($guard.Id -ceq 'EXISTINGSERVICE' -and $guard.RegistrySearch.Win64 -ceq 'yes' -and
     $guard.RegistrySearch.Root -ceq 'HKLM' -and $guard.RegistrySearch.Name -ceq 'ImagePath' -and
     $guard.RegistrySearch.Key -ceq 'SYSTEM\CurrentControlSet\Services\GourmelyPrint')
-$conditions = @($product.Condition | Where-Object InnerText -ceq "Installed OR NOT $($guard.Id)")
-Check ($conditions.Count -eq 1)
+$owner = $searches | Where-Object Id -ceq 'SERVICEPRODUCT'
+$account = $searches | Where-Object Id -ceq 'SERVICEACCOUNT'
+Check ($account.RegistrySearch.Name -ceq 'ObjectName' -and $account.RegistrySearch.Key -ceq $guard.RegistrySearch.Key)
+Check ($owner.RegistrySearch.Name -ceq 'ServiceProduct' -and $owner.RegistrySearch.Key -ceq 'SOFTWARE\GourmelyPrint\Installer')
+$expected='Installed OR (NOT EXISTINGSERVICE AND NOT SERVICEACCOUNT AND NOT SERVICEPRODUCT) OR ' +
+    '(SERVICEPRODUCT AND WIX_UPGRADE_DETECTED AND SERVICEPRODUCT = WIX_UPGRADE_DETECTED AND ' +
+    'SERVICEACCOUNT ~= "NT SERVICE\GourmelyPrint" AND EXISTINGSERVICE AND ' +
+    '(EXISTINGSERVICE ~= ExpectedImage OR EXISTINGSERVICE ~= ExpandableImage))'
+Check (@($product.Condition | Where-Object { ($_.InnerText.Trim() -replace '\s+',' ') -ceq $expected }).Count -eq 1)
+foreach ($set in $product.SetProperty) {
+    Check ($set.Before -ceq 'LaunchConditions' -and $set.Sequence -ceq 'both')
+}
+Check (($product.SetProperty | Where-Object Id -ceq 'ExpectedImage').Value -ceq '"[ProgramFiles64Folder]GourmelyPrint Bridge\print-bridge.exe" --service')
+Check (($product.SetProperty | Where-Object Id -ceq 'ExpandableImage').Value -ceq '#%"[ProgramFiles64Folder]GourmelyPrint Bridge\print-bridge.exe" --service')
 foreach ($reference in [regex]::Matches($xml.OuterXml, '(?i)\bEXISTINGSERVICE\b')) {
     Check ($reference.Value -ceq $guard.Id)
 }
@@ -30,6 +42,8 @@ $folder = $product.Directory.Directory | Where-Object Id -ceq ProgramFiles64Fold
 Check ($folder.Id -ceq 'ProgramFiles64Folder' -and $folder.Directory.Name -ceq 'GourmelyPrint Bridge')
 $component = $folder.Directory.Component
 Check ($component.File.Name -ceq 'print-bridge.exe' -and $component.File.KeyPath -eq 'yes')
+Check ($component.RegistryValue.Name -ceq $owner.RegistrySearch.Name -and $component.RegistryValue.Value -ceq '[ProductCode]' -and
+    $component.RegistryValue.Key -ceq $owner.RegistrySearch.Key -and $component.RegistryValue.Root -ceq 'HKLM')
 $service = $component.ServiceInstall
 Check ($service.Type -eq 'ownProcess' -and $service.Start -eq 'auto' -and
     $service.Account -ceq 'NT SERVICE\GourmelyPrint' -and $service.Arguments -ceq '--service' -and
@@ -39,6 +53,12 @@ Check ($product.CloseApplication.CloseMessage -eq 'no' -and !$product.CloseAppli
 $sequence = $product.InstallExecuteSequence.Custom
 function Action($name) { $sequence | Where-Object Action -eq $name }
 Check ((Action 'WixCloseApplications').Before -ceq 'BlockBusy' -and (Action 'BlockBusy').Before -ceq 'InstallValidate')
+foreach ($id in 'Restore','UndoRestore') {
+    Check ((Action $id).InnerText -ceq 'Installed AND $Bridge=2 AND NOT UPGRADINGPRODUCTCODE')
+}
+foreach ($id in 'Transfer','Provision','UndoTransfer') {
+    Check ((Action $id).InnerText.StartsWith('NOT Installed AND $Bridge=3 AND NOT SERVICEPRODUCT'))
+}
 Check ((Action 'Provision').InnerText -match 'AND NOT WIX_UPGRADE_DETECTED$')
 Check ((Action 'Transfer').InnerText -match 'AND WIX_UPGRADE_DETECTED$')
 foreach ($spec in @(

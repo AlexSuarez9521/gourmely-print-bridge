@@ -5,6 +5,7 @@ Set-StrictMode -Version Latest
 . "$PSScriptRoot/../lab-handover.ps1"
 Assert-LabRunner ([Environment]::GetEnvironmentVariables()) $IsWindows
 . "$PSScriptRoot/checks.ps1"
+. "$PSScriptRoot/upgrade.ps1"
 
 $packages = if ($BusyOnly) { Join-Path $env:RUNNER_TEMP 'wix-probe' } else { $env:RUNNER_TEMP }
 $serviceMsi = Join-Path $packages 'service.msi'
@@ -40,16 +41,19 @@ function Assert-Absent {
     }
 }
 
-function Transaction($package, [switch]$Remove, [switch]$Busy) {
+function Transaction($package, [switch]$Remove, [switch]$Busy, [switch]$InjectFailure) {
+    if ($InjectFailure -and ($package -ne 'next' -or $Busy -or $Remove)) { throw 'Wrong fault target' }
+    $fault = if ($InjectFailure) { ' WIXFAILWHENDEFERRED=1' } else { '' }
     $verb = if ($Remove) { '/x' } else { '/i' }
     $file = Join-Path $packages "$package.msi"
     $log = Join-Path $env:RUNNER_TEMP "$([guid]::NewGuid()).log"
-    $p = Start-Process msiexec.exe -ArgumentList "$verb `"$file`" /qn /norestart /l*v! `"$log`"" -PassThru
+    $p = Start-Process msiexec.exe -ArgumentList "$verb `"$file`" /qn /norestart$fault /l*v! `"$log`"" -PassThru
     if (!$p.WaitForExit(120000)) { throw "MSI timeout: $package $verb" }
-    if ($p.ExitCode -ne 0 -or $Busy) {
+    if ($p.ExitCode -ne 0 -or $Busy -or $InjectFailure) {
         Write-Host "$verb $package MSI status $($p.ExitCode); expecting busy=$Busy"
         $details = Read-LabLog $log
         Write-Host (Get-LabDiagnostics $details)
+        if ($InjectFailure) { Assert-LateFailure $p.ExitCode $details; return }
         try {
             Assert-Transaction $p.ExitCode $Busy.IsPresent $details
         } catch {
@@ -66,8 +70,8 @@ function Transaction($package, [switch]$Remove, [switch]$Busy) {
     Write-Host "$verb $package MSI status $($p.ExitCode)"
 }
 
-function Healthy($version, [bool]$paired, $prior = 0) {
-    Assert-Version $version
+function Healthy($version, [bool]$paired, $prior = 0, $Registration = $version) {
+    Assert-Version $Registration
     $PSNativeCommandUseErrorActionPreference = $false
     $name = 'localhost.gourmelyhub.busticco.com'
     for ($i = 0; $i -lt 50; $i++) {
@@ -200,8 +204,12 @@ if ($LASTEXITCODE -ne 0) { throw "Timed trial rehearsal failed ($LASTEXITCODE)" 
 Assert-Version '0.1.9'
 if ((Previous) -or (Service) -or (Get-FileHash $exe).Hash -cne $oldHash -or
     (Get-FileHash $config).Hash -cne $configHash -or (AclSnapshot) -cne $acl) { throw 'Trial restoration drift' }
-Transaction legacy -Remove
-Assert-Absent
+# Do not change the earlier timed 0.1.9 round trip. Migrate the restored
+# fixture again to exercise the distinct service-to-service transition.
+Transaction service
+Healthy '0.2.0' $true | Out-Null
+Invoke-UpgradeProbe $true
+if ((AclSnapshot) -cne $acl -or (Get-FileHash $config).Hash -cne $configHash) { throw 'Next MSI lost legacy ownership' }
 # Retain the private paired fixture under its original DACL on this volume.
 Rename-Item -LiteralPath $data -NewName "GourmelyPrint-paired-$([guid]::NewGuid())"
 
@@ -211,8 +219,7 @@ if ((Previous) -or !(Test-Path $config)) { throw 'Invalid clean installation' }
 $fresh.Kill()
 if (!$fresh.WaitForExit(10000)) { throw 'Injected crash did not stop process' }
 Healthy '0.2.0' $false $fresh.Id | Out-Null
-Transaction service -Remove
-Assert-Absent
+Invoke-UpgradeProbe $false
 
 if (!$busyProved) { throw 'Real pair: missing BlockBusy proof despite healthy return' }
 $after = (Get-FileHash $serviceMsi -Algorithm SHA256).Hash
