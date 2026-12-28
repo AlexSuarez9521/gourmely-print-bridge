@@ -145,16 +145,21 @@ test('upgrade proof rejects unrelated MSI failures, early aborts and changed own
 
 test('use Windows Installer itself on the linked guard without installing a foreign service', () => {
   const probe = readContract('ops/msi/conditions.ps1');
-  assert.ok(probe.indexOf('Assert-LabRunner') > 0 && probe.indexOf('Assert-LabRunner') < probe.indexOf('OpenPackage('));
-  assert.match(probe, /OpenPackage\(\$Path, 1\)/);
-  assert.match(probe, /EvaluateCondition\(\$condition\)/);
-  assert.doesNotMatch(probe, /DoAction\(|InstallProduct\(|Start-Service/);
-  assert.match(probe, /foreign-account[\s\S]*foreign-image[\s\S]*wrong-product/);
+  const policy = readContract('ops/msi/guard.ps1');
+  const reader = readContract('ops/msi/LinkedMsi.cs');
+  assert.ok(probe.indexOf('Assert-LabRunner') > 0 && probe.indexOf('Assert-LabRunner') < probe.indexOf('Add-Type'));
+  assert.match(probe, /Assert-LinkedService \$session/);
+  assert.match(probe, /finally\s*{\s*\$session\.Dispose\(\)/);
+  assert.match(reader, /MsiOpenPackageExW\(path, 1, out/);
+  assert.match(reader, /MsiEvaluateConditionW\(package, condition\)/);
+  assert.doesNotMatch(probe + policy + reader, /DoAction|InstallProduct|Start-Service|ComObject/);
+  assert.match(policy, /foreign-account[\s\S]*foreign-image[\s\S]*wrong-product/);
+  assert.equal((policy.match(/^\s*Check-Guard /gm) ?? []).length, 10);
   assert.match(readContract('ops/msi/preflight.ps1'), /conditions\.ps1/);
 });
 
 test('the disposable interlock must still run when a caller supplies a false service owner', () => {
   const harness = readContract('ops/msi/lab.ps1');
   assert.match(harness, /if \(\$BusyOnly -and \$Busy\)[\s\S]{0,90}SERVICEPRODUCT=\{[a-f0-9-]{36}\}/i);
-  assert.match(readContract('ops/msi/conditions.ps1'), /SetSERVICEPRODUCT[\s\S]+AppSearch/);
+  assert.match(readContract('ops/msi/guard.ps1'), /SetSERVICEPRODUCT[\s\S]+AppSearch/);
 });

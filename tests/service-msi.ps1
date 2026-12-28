@@ -27,9 +27,12 @@ Check ($owner.RegistrySearch.Name -ceq 'ServiceProduct' -and $owner.RegistrySear
 $clear = $product.SetProperty | Where-Object Id -ceq SERVICEPRODUCT
 Check ($clear.Sequence -ceq 'first' -and $clear.Before -ceq 'AppSearch' -and $clear.Value -ceq '[EmptyServiceClaim]')
 Check (!$product.SelectNodes("//*[@Id='EmptyServiceClaim']").Count)
+foreach ($condition in $product.Condition) {
+    Check ($condition.InnerText.Trim().Length -le 255)
+}
 $expected='Installed OR NOT EXISTINGSERVICE OR ' +
     '(SERVICEPRODUCT AND WIX_UPGRADE_DETECTED AND SERVICEPRODUCT = WIX_UPGRADE_DETECTED AND ' +
-    'SERVICEACCOUNT ~= "NT SERVICE\GourmelyPrint" AND EXISTINGSERVICE AND ' +
+    'SERVICEACCOUNT ~= "NT SERVICE\GourmelyPrint" AND ' +
     '(EXISTINGSERVICE ~= ExpectedImage OR EXISTINGSERVICE ~= ExpandableImage))'
 $collision = @($product.Condition | Where-Object { ($_.InnerText.Trim() -replace '\s+',' ') -ceq $expected })
 Check ($collision.Count -eq 1 -and $collision[0].Message -ceq 'Ya existe el servicio GourmelyPrint.')
@@ -164,3 +167,43 @@ Reject { Assert-Transaction 1603 $true 'Action ended 20:02:21: BlockBusy. Error 
 Reject { Assert-Transaction 1603 $true 'Action start 20:02:21: BlockBusy. Return value 3.' }
 Reject { Assert-Transaction 1603 $true ($es.Replace('WixCloseApplications', 'SomeAction')) }
 Reject { Assert-Transaction 1603 $true ($es.Replace('Valor devuelto 3.', 'Error 3.')) }
+
+# Compile the real interop declarations here without loading Windows Installer.
+# Run the same policy with controlled results; only Windows can prove MSI semantics.
+Add-Type -Path ./ops/msi/LinkedMsi.cs
+. ./ops/msi/guard.ps1
+class ProbeSession {
+    [string[]] $Conditions
+    [hashtable] $Sequence = @{SetSERVICEPRODUCT=1;AppSearch=2;FindRelatedProducts=3;SetExpectedImage=4;SetExpandableImage=5;LaunchConditions=6}
+    [hashtable] $Fields = @{}
+    [int] $Calls
+    [int] $Override = -1
+    [string[]] ReadConditions() { return $this.Conditions }
+    [hashtable] ReadSequence() { return $this.Sequence }
+    [void] SetProperty([string]$name, [string]$value) { $this.Fields[$name] = $value }
+    [int] EvaluateCondition([string]$expression) {
+        if ($expression -notmatch 'SERVICEPRODUCT' -or $expression -notmatch 'ExpectedImage') { throw 'Incomplete expression' }
+        $this.Calls++
+        if ($this.Override -ge 0) { return $this.Override }
+        $p = $this.Fields
+        if (!$p.EXISTINGSERVICE) { return [int](!$p.SERVICEACCOUNT -and !$p.SERVICEPRODUCT) }
+        return [int]($p.SERVICEPRODUCT -and $p.SERVICEPRODUCT -eq $p.WIX_UPGRADE_DETECTED -and
+            $p.SERVICEACCOUNT -eq 'NT SERVICE\GourmelyPrint' -and $p.EXISTINGSERVICE -in $p.ExpectedImage,$p.ExpandableImage)
+    }
+}
+$fake = [ProbeSession]::new()
+$fake.Conditions = @($product.Condition | ForEach-Object { $_.InnerText.Trim() })
+Assert-LinkedService $fake
+Check ($fake.Calls -eq 10)
+$fake.Override = 3
+Reject { Assert-LinkedService $fake }
+Check ($fake.Calls -eq 11)
+$fake.Override = -1
+$fake.Sequence['AppSearch'] = 1
+Reject { Assert-LinkedService $fake }
+$fake.Sequence['AppSearch'] = 2
+$fake.Conditions = @($expected)
+Reject { Assert-LinkedService $fake }
+$fake.Conditions += 'SERVICEPRODUCT ' + ('x' * 250)
+Reject { Assert-LinkedService $fake }
+Check ($fake.Calls -eq 11)

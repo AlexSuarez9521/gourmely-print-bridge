@@ -32,12 +32,9 @@
     <SetProperty Id="ExpandableImage" Before="LaunchConditions" Sequence="both"
                  Value="#%&quot;[ProgramFiles64Folder]GourmelyPrint Bridge\print-bridge.exe&quot; --service" />
     <Condition Message="No se pudo comprobar a quién pertenece el servicio GourmelyPrint.">Installed OR EXISTINGSERVICE OR (NOT SERVICEACCOUNT AND NOT SERVICEPRODUCT)</Condition>
-    <Condition Message="Ya existe el servicio GourmelyPrint.">
-      Installed OR NOT EXISTINGSERVICE OR
-      (SERVICEPRODUCT AND WIX_UPGRADE_DETECTED AND SERVICEPRODUCT = WIX_UPGRADE_DETECTED AND
-       SERVICEACCOUNT ~= "NT SERVICE\GourmelyPrint" AND EXISTINGSERVICE AND
-       (EXISTINGSERVICE ~= ExpectedImage OR EXISTINGSERVICE ~= ExpandableImage))
-    </Condition>
+    <!-- Keep the linked key within 255 characters. The last alternative
+         is reached only when EXISTINGSERVICE is already present. -->
+    <Condition Message="Ya existe el servicio GourmelyPrint.">Installed OR NOT EXISTINGSERVICE OR (SERVICEPRODUCT AND WIX_UPGRADE_DETECTED AND SERVICEPRODUCT = WIX_UPGRADE_DETECTED AND SERVICEACCOUNT ~= "NT SERVICE\GourmelyPrint" AND (EXISTINGSERVICE ~= ExpectedImage OR EXISTINGSERVICE ~= ExpandableImage))</Condition>
     <Property Id="ARPNOMODIFY" Value="1" />
     <Property Id="ARPNOREPAIR" Value="1" />
 
