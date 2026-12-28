@@ -89,7 +89,6 @@ unsafe extern "system" fn service_main(_: u32, _: *mut *mut u16) {
             service_supervisor::Platform {
                 station: crate::windows_acl::handoff::station_for_update,
                 clocks: windows_runtime::clocks,
-                minute: || windows_runtime::clocks().0,
                 queues: windows_runtime::queues_empty,
                 directory: crate::windows_acl::handoff::update_dir,
             },

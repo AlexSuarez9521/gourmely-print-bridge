@@ -4,7 +4,7 @@ use crate::update_policy::{
     self, Manifest, MAX_IMAGE_BYTES, MAX_MANIFEST_BYTES, MAX_SIGNATURE_BYTES,
 };
 use reqwest::{header, redirect, Client, ClientBuilder, StatusCode, Url};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 pub(crate) const BASE: &str =
     "https://github.com/AlexSuarez9521/gourmely-print-bridge/releases/download/service-feed/";
@@ -76,7 +76,12 @@ impl FeedClient {
         }
     }
 
-    async fn fetch(&self, name: &'static str, limit: usize) -> Result<Vec<u8>, &'static str> {
+    async fn fetch(
+        &self,
+        name: &'static str,
+        limit: usize,
+        clock: Option<(u64, Instant)>,
+    ) -> Result<Vec<u8>, &'static str> {
         let url = format!("{BASE}{name}");
         #[cfg(test)]
         let url = match self.local_port {
@@ -101,6 +106,17 @@ impl FeedClient {
             return Err("feed asset too large");
         }
 
+        // The final HTTPS response can veto a suspect clock, never authorize
+        // a release. A stale cache or missing/ambiguous Date defers the poll.
+        let date = response.headers().get_all(header::DATE);
+        let mut dates = date.iter();
+        let issued = dates
+            .next()
+            .and_then(|value| value.to_str().ok())
+            .and_then(|s| httpdate::parse_http_date(s).ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .filter(|_| dates.next().is_none());
+        let received = clock.map(|(now, start)| now.saturating_add(start.elapsed().as_secs()));
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| "incomplete feed body")? {
             if chunk.len() > limit - bytes.len() {
@@ -114,6 +130,10 @@ impl FeedClient {
         if bytes.is_empty() {
             return Err("incomplete feed body");
         }
+        if received.is_some_and(|now| issued.is_none_or(|date| date.as_secs().abs_diff(now) > 120))
+        {
+            return Err("untrusted feed clock");
+        }
         Ok(bytes)
     }
 
@@ -124,8 +144,12 @@ impl FeedClient {
         floor: Option<(u64, &str)>,
     ) -> Result<Manifest, &'static str> {
         let start = Instant::now();
-        let bytes = self.fetch("service.json", MAX_MANIFEST_BYTES).await?;
-        let sig = self.fetch("service.json.sig", MAX_SIGNATURE_BYTES).await?;
+        let bytes = self
+            .fetch("service.json", MAX_MANIFEST_BYTES, Some((now, start)))
+            .await?;
+        let sig = self
+            .fetch("service.json.sig", MAX_SIGNATURE_BYTES, Some((now, start)))
+            .await?;
         let signature = std::str::from_utf8(&sig).map_err(|_| "invalid feed signature")?;
         let received = now.saturating_add(start.elapsed().as_secs());
         update_policy::verify_manifest(&bytes, signature, public_key, received, floor)
@@ -138,7 +162,7 @@ impl FeedClient {
             return Err("invalid image size");
         }
         let name = image_name(std::env::consts::ARCH)?;
-        let bytes = self.fetch(name, offer.size as usize).await?;
+        let bytes = self.fetch(name, offer.size as usize, None).await?;
         offer.verify_image(&bytes, public_key)?;
         Ok(bytes)
     }

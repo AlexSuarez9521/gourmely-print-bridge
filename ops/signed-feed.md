@@ -55,14 +55,46 @@ or verified, continue printing on the current version. Keep the failed
 version record separately so a new sequence cannot cause a retry loop.
 Offline recovery must use a protected local record of the previous image.
 
-Require ten minutes since both service startup and last print, no open work
-and a confirmed empty queue. The local window is 03:00 inclusive to noon
-exclusive. Only a machine off for that entire window may catch up after
-noon, and only before 17:00. A service restart alone does not qualify.
-This build has no independent source for the previous power-off interval.
-It therefore waits for the next morning, even after a genuine cold boot.
-After staging, it rechecks station, expiry, offer freshness and local time
-before stopping the worker. A late offer leaves the old worker running.
+## Update hours
+
+The normal window runs from 03:00 up to 12:00 local time. After a missed
+window the service has two more chances on that business day:
+
+- Opening: the first 30 minutes after Windows boots or wakes, ending by
+  17:30. As in the morning, the service and worker must have been running
+  for ten minutes and the last print must be at least ten minutes old.
+- Closing: from 22:30 up to 00:30 the next day. The worker must have been
+  idle for 30 minutes. A 17:00 boot can therefore update at 17:10, or
+  at 22:45 if the last print finished at 22:15. Polls are not exact timers.
+
+The supervisor takes a snapshot before its first heartbeat. Windows
+[uptime](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount64)
+must place the boot after noon. If a hybrid startup retains older uptime,
+Windows must independently report [a sleep and wake](https://learn.microsoft.com/en-us/windows/win32/api/powerbase/nf-powerbase-callntpowerinformation)
+covering the entire 03:00 to noon window. The service compares both
+with [interrupt time](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryinterrupttime)
+at startup. The previous protected heartbeat must be at most seven days
+old, more than five minutes before 03:00 and, for a wake, no later than
+the start of sleep. This establishes a missed service window, not continuous power
+loss. A service restart alone, a first install without history, or a
+resume without this evidence cannot open the extra windows.
+A restart after staging keeps the previous engine and the failed-version
+floor. No update needs to finish for printing to resume.
+
+The production client checks the final HTTPS responses for the manifest
+and signature. Each must carry one [Date](https://www.rfc-editor.org/rfc/rfc9110.html#section-6.6.1)
+within two minutes of UTC. A stale cached response can defer the update.
+Date never replaces the signature or its validity checks. UTC, local
+time and Windows uptime must track monotonic elapsed time within two
+seconds of the startup snapshot. A clock correction may therefore require
+a service restart. The configured local time zone must be correct.
+The accelerated file-backed lab build does not verify production timing.
+
+All windows require no active print and confirmed empty queues. Even an
+old stuck job in an unused queue blocks the switch. After staging, with
+new work held, the supervisor waits up to two seconds for a second queue
+snapshot and rechecks station, expiry, offer freshness and local time.
+A failed check leaves the original worker in service.
 
 ## Local proof
 

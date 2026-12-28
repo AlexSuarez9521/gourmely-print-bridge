@@ -23,7 +23,6 @@ use std::{
 pub(crate) struct Platform {
     pub station: fn() -> Option<String>,
     pub clocks: fn() -> (u16, u16, u64),
-    pub minute: fn() -> u16,
     pub queues: fn() -> Option<bool>,
     pub directory: fn() -> io::Result<(PathBuf, File)>,
 }
@@ -163,6 +162,23 @@ fn start(executable: PathBuf, version: &str) -> io::Result<Worker> {
     Ok(worker)
 }
 
+// The first check ran before drain/staging. Re-read after closing ingress,
+// bounding the wait and keeping at most one stuck driver thread.
+fn confirm_empty(queues: fn() -> Option<bool>) -> bool {
+    static CHECK: Mutex<()> = Mutex::new(());
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    thread::Builder::new()
+        .spawn(move || {
+            if let Ok(guard) = CHECK.try_lock() {
+                let empty = queues();
+                drop(guard);
+                let _ = tx.send(empty);
+            }
+        })
+        .is_ok()
+        && matches!(rx.recv_timeout(Duration::from_secs(2)), Ok(Some(true)))
+}
+
 struct Switch<'a> {
     worker: &'a mut Worker,
     last_restart: &'a mut Option<Instant>,
@@ -206,13 +222,11 @@ impl Cutover for Switch<'_> {
     }
 
     fn recheck(&mut self) -> io::Result<()> {
-        if (self.platform.station)().as_deref() == Some(self.station)
-            && self.proposal.valid(
-                self.station,
-                self.before.version(),
-                self.window,
-                (self.platform.minute)(),
-            )
+        if confirm_empty(self.platform.queues)
+            && (self.platform.station)().as_deref() == Some(self.station)
+            && self
+                .proposal
+                .valid(self.station, self.before.version(), self.window)
         {
             return Ok(());
         }
@@ -280,24 +294,14 @@ pub(crate) fn run(
         None => activate(start_base()?)?,
     };
     running()?;
-    let (minute, second, uptime) = (platform.clocks)();
-    let utc = service_poll::now();
     let mut installed = installed.map(Arc::new);
-    let window = Window {
-        boot: Instant::now(),
-        catch_up_until: service_update::missed(
-            utc,
-            minute,
-            second,
-            uptime,
-            installed
-                .as_ref()
-                .and_then(|s| s.store().ok()?.state.last_alive),
-            // Uptime cannot tell us when the previous session shut down.
-            None,
-        )
-        .then(|| utc + u64::from(1020 - minute) * 60 - u64::from(second)),
-    };
+    // Snapshot before the first poll overwrites the previous boot's record.
+    let window = Window::open(
+        platform.clocks,
+        installed
+            .as_ref()
+            .and_then(|s| s.store().ok()?.state.last_alive),
+    );
     let mut next = Instant::now();
     let mut probe_at = next + Duration::from_secs(5);
     let mut discard_pending = false;
@@ -332,7 +336,7 @@ pub(crate) fn run(
                 if let Some(proposal) = proposal.filter(|candidate| {
                     !discard_pending
                         && (platform.station)().as_ref() == Some(&station)
-                        && candidate.valid(&station, state.version(), window, (platform.minute)())
+                        && candidate.valid(&station, state.version(), window)
                 }) {
                     let mut change = Switch {
                         worker: &mut worker,
@@ -365,7 +369,7 @@ pub(crate) fn run(
         if pending.is_none() && Instant::now() >= next {
             if let Some(install) = installed.clone() {
                 let station = platform.station;
-                let (clock, queues) = (platform.minute, platform.queues);
+                let queues = platform.queues;
                 pending = thread::Builder::new()
                     .spawn(move || {
                         let station = station().unwrap_or_default();
@@ -378,7 +382,6 @@ pub(crate) fn run(
                                 &install.key,
                                 &station,
                                 window,
-                                clock,
                                 queues,
                             )
                             .unwrap_or_default()
@@ -401,12 +404,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn service_rechecks_the_spooler_after_staging() {
+        assert!(confirm_empty(|| Some(true)));
+        assert!(!confirm_empty(|| Some(false)));
+        assert!(!confirm_empty(|| None));
+    }
+
+    #[test]
     fn directory_denial_preserves_the_baseline_fallback_and_the_os_code() {
         let platform = Platform {
             directory: || Err(io::Error::from_raw_os_error(5)),
             station: || unreachable!(),
             clocks: || unreachable!(),
-            minute: || unreachable!(),
             queues: || unreachable!(),
         };
         assert!(Installation::open(&platform).is_none());

@@ -236,25 +236,25 @@ fn replace(source: &Path, target: &Path) -> io::Result<()> {
     fs::rename(source, target)
 }
 
-// A heartbeat is not evidence of shutdown. Require an independently known
-// continuous off interval ending at this boot. Unknown means wait.
+// Evidence of a missed service window, not a claim of continuous power
+// loss. Require both a Windows boot after noon and a protected poll before
+// 03:00 with at least one polling interval to spare. Never infer an
+// outage from a missing or arbitrarily old record.
 pub(crate) fn missed(
     now: u64,
     minute: u16,
     second: u16,
     system_uptime: u64,
     last_alive: Option<u64>,
-    powered_off_since: Option<u64>,
 ) -> bool {
-    if !(720..1020).contains(&minute) || second >= 60 {
+    if !(720..1440).contains(&minute) || second >= 60 || system_uptime == 0 {
         return false;
     }
     let after_noon = u64::from(minute - 720) * 60 + u64::from(second);
-    system_uptime <= after_noon
-        && powered_off_since.is_some_and(|off| {
-            now.saturating_sub(off) > after_noon + 9 * 3600
-                && last_alive.is_some_and(|last| last <= off)
-        })
+    system_uptime < after_noon
+        && last_alive
+            .and_then(|last| now.checked_sub(last))
+            .is_some_and(|gap| gap > after_noon + 9 * 3600 + 300 && gap <= 7 * 86400)
 }
 
 #[cfg(test)]
@@ -366,22 +366,54 @@ mod tests {
     }
 
     #[test]
+    fn service_restart_cannot_reuse_a_previous_evening_after_interrupted_update() {
+        let dir = scratch();
+        let start = 1_800_000_000;
+        let mut store = Store::open(&dir).unwrap();
+        store.heartbeat(start - 18 * 3600).unwrap();
+        drop(store);
+        let mut store = Store::open(&dir).unwrap();
+        let last = store.state.last_alive;
+        assert!(missed(start, 1020, 0, 45, last));
+        assert!(!missed(start, 1020, 0, 86400, last));
+        store.heartbeat(start).unwrap();
+        store.stage("0.2.1", "synthetic", b"test").unwrap();
+        drop(store);
+        let restored = Store::open(&dir).unwrap();
+        assert!(!missed(
+            start + 180,
+            1023,
+            0,
+            225,
+            restored.state.last_alive
+        ));
+        assert!(restored.state.active.is_none());
+        assert!(!restored.can_try("0.2.1"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn restart_after_noon_is_not_enough_to_prove_a_missed_window() {
         let now = 19_000_000;
         let noon = now - 1200;
         let early = Some(noon - 36_000);
-        // Last poll at 02:58. Service stopped, or machine on until 03:02.
-        let poll = Some(noon - 9 * 3600 - 120);
-        assert!(!missed(now, 740, 0, 600, poll, None));
-        assert!(!missed(now, 740, 0, 600, poll, Some(noon - 9 * 3600 + 120)));
-        assert!(!missed(now, 740, 0, 600, early, None));
-        // 12:00:30, powered on at 12:00:10.
-        assert!(missed(noon + 30, 720, 30, 20, early, early));
-        assert!(!missed(noon + 30, 720, 30, 31, early, early));
-        assert!(missed(now, 740, 0, 900, early, early));
-        assert!(!missed(now, 740, 0, 900, None, early));
-        assert!(!missed(now, 740, 0, 900, Some(noon - 1200), early));
-        assert!(!missed(now, 740, 0, 20_000, early, early));
-        assert!(!missed(now, 730, 0, 650, early, early));
+        assert!(missed(noon + 30, 720, 30, 20, early));
+        assert!(!missed(noon + 30, 720, 30, 31, early));
+        assert!(missed(now, 740, 0, 900, early));
+        for last in [
+            None,
+            Some(noon - 9 * 3600 - 120),
+            Some(noon - 9 * 3600),
+            Some(now + 1),
+            Some(now - 8 * 86400),
+        ] {
+            assert!(!missed(now, 740, 0, 900, last));
+        }
+        for uptime in [0, 1200, 20_000] {
+            assert!(!missed(now, 740, 0, uptime, early));
+        }
+        assert!(!missed(now, 730, 0, 650, early));
+        assert!(!missed(now, 740, 60, 10, early));
+        assert!(!missed(now, 1440, 0, 10, early));
     }
 }

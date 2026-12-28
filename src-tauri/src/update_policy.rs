@@ -174,8 +174,21 @@ impl Manifest {
     }
 }
 
-/// Times since service start and last print use a monotonic clock. Only allow
-/// afternoon catch-up if power was off for the entire local window today.
+// The worker checks its own monotonic last-print time under the ingress
+// lock. The supervisor only knows elapsed service time and spooler state.
+pub(crate) fn required_idle(minute: u16) -> u64 {
+    if closing(minute) {
+        1800
+    } else {
+        600
+    }
+}
+
+pub(crate) fn closing(minute: u16) -> bool {
+    minute < 30 || (22 * 60 + 30..1440).contains(&minute)
+}
+
+/// `missed_window` must be backed by today's Windows boot or wake and prior record.
 pub fn quiet_window(
     local_minute: u16,
     uptime_secs: u64,
@@ -184,10 +197,12 @@ pub fn quiet_window(
     queue_empty: Option<bool>,
     missed_window: bool,
 ) -> bool {
-    let deadline = if missed_window { 17 * 60 } else { 12 * 60 };
-    (3 * 60..deadline).contains(&local_minute)
-        && uptime_secs >= 600
-        && since_print_secs >= 600
+    let idle = required_idle(local_minute);
+    let normal = (3 * 60..12 * 60).contains(&local_minute);
+    let opening = (12 * 60..17 * 60 + 30).contains(&local_minute) && uptime_secs < 1800;
+    (normal || (missed_window && (opening || closing(local_minute))))
+        && uptime_secs >= idle
+        && since_print_secs >= idle
         && !open_work
         && queue_empty == Some(true)
 }

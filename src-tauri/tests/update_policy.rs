@@ -19,7 +19,7 @@ fn normal_window_and_missed_window_respect_quiet_time_and_sales() {
         (719, true, true),
         (720, false, true),
         (1019, false, true),
-        (1020, false, false),
+        (1020, false, true),
         (1380, false, false),
         (1440, false, false),
     ] {
@@ -175,5 +175,33 @@ fn authenticated_feed_and_independent_image_signature() {
         let bytes = serde_json::to_vec(&bad).unwrap();
         let manifest = read(&bytes, &lab.sign(&bytes, "first.key")).unwrap();
         assert!(manifest.verify_image(IMAGE, &public).is_err(), "{field}");
+    }
+}
+
+#[test]
+fn evening_boot_and_close_are_bounded_and_require_real_idle() {
+    for minute in [17 * 60 + 10, 17 * 60 + 29] {
+        assert!(quiet_window(minute, 600, 600, false, Some(true), true));
+        assert!(!quiet_window(minute, 600, 599, false, Some(true), true));
+        assert!(!quiet_window(minute, 1800, 1800, false, Some(true), true));
+    }
+    for minute in [17 * 60 + 30, 19 * 60, 22 * 60 + 29, 30] {
+        assert!(!quiet_window(minute, 600, 600, false, Some(true), true));
+        assert!(!quiet_window(minute, 21600, 21600, false, Some(true), true));
+    }
+    for minute in [22 * 60 + 30, 22 * 60 + 59, 23 * 60, 0, 29] {
+        for (work, empty, idle, allowed) in [
+            (false, Some(true), 1800, true),
+            (false, Some(true), 1799, false),
+            (true, Some(true), 1800, false),
+            (false, None, 1800, false),
+            (false, Some(false), 1800, false),
+        ] {
+            assert_eq!(
+                quiet_window(minute, 21600, idle, work, empty, true),
+                allowed
+            );
+            assert!(!quiet_window(minute, 21600, idle, work, empty, false));
+        }
     }
 }

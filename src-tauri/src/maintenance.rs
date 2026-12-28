@@ -36,7 +36,7 @@ impl Gate {
         Some(Permit(self))
     }
     #[cfg(any(test, all(windows, not(debug_assertions))))]
-    fn drain(&self, now: Instant) -> bool {
+    fn drain(&self, now: Instant, minute: u16) -> bool {
         let Ok(mut state) = self.0.lock() else {
             return false;
         };
@@ -45,7 +45,7 @@ impl Gate {
                 < std::time::Duration::from_secs(if cfg!(feature = "service-lab") {
                     12
                 } else {
-                    600
+                    crate::update_policy::required_idle(minute)
                 })
         {
             return false;
@@ -76,7 +76,7 @@ pub(crate) fn hold_at_boot() {
 }
 #[cfg(all(windows, not(debug_assertions)))]
 pub(crate) fn drain() -> bool {
-    ENGINE.drain(Instant::now())
+    ENGINE.drain(Instant::now(), crate::windows_runtime::clocks().0)
 }
 #[cfg(all(windows, not(debug_assertions)))]
 pub(crate) fn resume() {
@@ -88,18 +88,29 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(not(feature = "service-lab"))]
+    fn service_close_needs_a_long_idle_after_the_last_print() {
+        let gate = Gate::new();
+        drop(gate.enter().unwrap());
+        let last = gate.0.lock().unwrap().last;
+        assert!(!gate.drain(last + std::time::Duration::from_secs(1799), 1350));
+        assert!(gate.drain(last + std::time::Duration::from_secs(1800), 1350));
+        assert!(gate.enter().is_none());
+    }
+
+    #[test]
     fn pending_and_recent_prints_block_cutover_and_the_drain_blocks_new_writers() {
         let gate = Gate::new();
         let start = Instant::now();
         let late = start + std::time::Duration::from_secs(601);
         let first = gate.enter().unwrap();
         let second = gate.enter().unwrap();
-        assert!(!gate.drain(late));
+        assert!(!gate.drain(late, 240));
         drop(first);
-        assert!(!gate.drain(late));
+        assert!(!gate.drain(late, 240));
         drop(second);
-        assert!(!gate.drain(start));
-        assert!(gate.drain(late));
+        assert!(!gate.drain(start, 240));
+        assert!(gate.drain(late, 240));
         assert!(gate.enter().is_none());
         gate.resume();
         assert!(gate.enter().is_some());

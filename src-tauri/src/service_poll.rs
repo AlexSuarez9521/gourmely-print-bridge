@@ -18,24 +18,131 @@ pub(crate) fn now() -> u64 {
         .as_secs()
 }
 
+type Clocks = fn() -> (u16, u16, u64);
+
+#[derive(Clone, Copy)]
+struct Sample {
+    monotonic: Instant,
+    utc: u64,
+    local: u64,
+    uptime: u64,
+}
+
+impl Sample {
+    fn read(clocks: Clocks) -> Self {
+        let (minute, second, uptime) = clocks();
+        Self {
+            monotonic: Instant::now(),
+            utc: now(),
+            local: if minute < 1440 && second < 60 {
+                u64::from(minute) * 60 + u64::from(second)
+            } else {
+                86400
+            },
+            uptime,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Window {
-    pub boot: Instant,
-    pub catch_up_until: Option<u64>,
+    start: Sample,
+    last_alive: Option<u64>,
+    sleep_wake: Option<(u64, u64)>,
+    clocks: Clocks,
 }
 
 impl Window {
-    fn permits(self, minute: u16, monotonic: Instant, queue: Option<bool>) -> bool {
-        let elapsed = monotonic.saturating_duration_since(self.boot).as_secs();
-        // The exception belongs to this boot afternoon only. Check both
-        // clocks: a wall-clock rollback or a sleeping host cannot extend it.
-        let catch_up =
-            elapsed < 5 * 3600 && self.catch_up_until.is_some_and(|deadline| now() < deadline);
-        // The disposable runner advances only this eligibility clock. The
-        // engine separately checks real time since the last completed job.
+    pub fn open(clocks: Clocks, last_alive: Option<u64>) -> Self {
+        Self {
+            start: Sample::read(clocks),
+            #[cfg(all(windows, not(debug_assertions), not(feature = "service-lab")))]
+            sleep_wake: crate::windows_runtime::sleep_wake_ages(),
+            #[cfg(not(all(windows, not(debug_assertions), not(feature = "service-lab"))))]
+            sleep_wake: None,
+            last_alive,
+            clocks,
+        }
+    }
+
+    // If the kernel predates noon, a service restart proves nothing.
+    // Require Windows to bracket the entire window with a single sleep,
+    // consistent with the prior protected poll and current kernel age.
+    fn startup_age(self) -> Option<u64> {
+        let start = self.start;
+        let since_noon = start.local.checked_sub(12 * 3600)?;
+        if start.uptime < since_noon {
+            if self
+                .sleep_wake
+                .is_some_and(|(sleep, wake)| sleep > start.uptime || sleep <= wake)
+            {
+                return None;
+            }
+            return Some(start.uptime);
+        }
+        let (sleep, wake) = self.sleep_wake?;
+        let since_poll = start.utc.checked_sub(self.last_alive?)?;
+        (sleep <= start.uptime
+            && sleep <= since_poll
+            && sleep > since_noon + 9 * 3600
+            && wake < since_noon)
+            .then_some(wake)
+    }
+
+    fn permits(self, queue: Option<bool>) -> bool {
+        let sample = Sample::read(self.clocks);
         #[cfg(feature = "service-lab")]
-        let elapsed = elapsed.saturating_mul(50);
-        quiet_window(minute, elapsed, elapsed, false, queue, catch_up)
+        {
+            // Only the file-backed simulator uses the accelerated clock.
+            let elapsed = sample
+                .monotonic
+                .duration_since(self.start.monotonic)
+                .as_secs()
+                .saturating_mul(50);
+            quiet_window(
+                (sample.local / 60) as u16,
+                elapsed,
+                elapsed,
+                false,
+                queue,
+                false,
+            )
+        }
+        #[cfg(not(feature = "service-lab"))]
+        self.permits_at(sample, queue)
+    }
+
+    #[cfg(any(test, not(feature = "service-lab")))]
+    fn permits_at(self, sample: Sample, queue: Option<bool>) -> bool {
+        let start = self.start;
+        let elapsed = sample
+            .monotonic
+            .saturating_duration_since(start.monotonic)
+            .as_secs();
+        let agrees = |delta: Option<u64>| delta.is_some_and(|s| s.abs_diff(elapsed) <= 2);
+        let expected = (start.local + elapsed) % 86400;
+        let skew = expected.abs_diff(sample.local);
+        if start.utc == 0
+            || start.local >= 86400
+            || sample.local >= 86400
+            || self.last_alive.is_some_and(|last| last > start.utc)
+            || !agrees(sample.utc.checked_sub(start.utc))
+            || !agrees(sample.uptime.checked_sub(start.uptime))
+            || skew.min(86400 - skew) > 2
+        {
+            return false;
+        }
+        let minute = (sample.local / 60) as u16;
+        let age = self.startup_age().unwrap_or_default();
+        let missed = crate::service_update::missed(
+            start.utc,
+            (start.local / 60) as u16,
+            (start.local % 60) as u16,
+            age,
+            self.last_alive,
+        ) && start.local + elapsed < 86400 + 1800
+            && (age.saturating_add(elapsed) < 1800 || crate::update_policy::closing(minute));
+        quiet_window(minute, elapsed, elapsed, false, queue, missed)
     }
 }
 
@@ -50,12 +157,12 @@ pub(crate) struct Proposal {
 }
 
 impl Proposal {
-    pub fn valid(&self, station: &str, version: &str, window: Window, minute: u16) -> bool {
+    pub fn valid(&self, station: &str, version: &str, window: Window) -> bool {
         self.offer
             .eligible(station, version, std::env::consts::ARCH)
             && now() < self.offer.expires_at
             && self.checked.elapsed() < Duration::from_secs(5)
-            && window.permits(minute, Instant::now(), Some(true))
+            && window.permits(Some(true))
     }
 }
 
@@ -157,7 +264,6 @@ pub(crate) fn poll(
     key: &str,
     station: &str,
     window: Window,
-    minute: fn() -> u16,
     queues: fn() -> Option<bool>,
 ) -> io::Result<Option<Proposal>> {
     store
@@ -180,7 +286,7 @@ pub(crate) fn poll(
                 return None;
             }
         }
-        if !window.permits(minute(), Instant::now(), Some(true)) {
+        if !window.permits(Some(true)) {
             return None;
         }
         let bytes = client
@@ -192,7 +298,7 @@ pub(crate) fn poll(
         // switch. A bad response cannot authorize cached work.
         let fresh = refresh(&client, store, key).await?;
         let checked = Instant::now();
-        if !window.permits(minute(), checked, queues())
+        if !window.permits(queues())
             || !current(&offer.digest, &fresh.digest, checked, Instant::now())
             || now() >= fresh.expires_at
         {
@@ -214,11 +320,8 @@ mod tests {
     fn heartbeat_failure_reports_a_numeric_stage_without_contacting_the_feed() {
         let missing = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let store = Mutex::new(Store::open(&missing).unwrap());
-        let window = Window {
-            boot: Instant::now(),
-            catch_up_until: None,
-        };
-        let result = poll(&store, "", "", window, || unreachable!(), || unreachable!());
+        let window = Window::open(|| (0, 0, 1), None);
+        let result = poll(&store, "", "", window, || unreachable!());
         let error = result.err().expect("no parent for the heartbeat");
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
         assert_eq!(
@@ -236,29 +339,159 @@ mod tests {
         assert!(!current("one", "one", now, now + Duration::from_secs(15)));
     }
 
+    #[cfg(feature = "service-lab")]
+    #[test]
+    fn service_lab_only_accelerates_the_morning_gate() {
+        let mut gate = Window::open(|| (240, 0, 86445), None);
+        assert!(!gate.permits(Some(true)));
+        gate.start.monotonic -= Duration::from_secs(12);
+        assert!(gate.permits(Some(true)));
+        assert!(!gate.permits(None));
+        gate.clocks = || (1020, 0, 86445);
+        assert!(!gate.permits(Some(true)));
+    }
+
+    #[test]
+    fn service_hybrid_start_requires_an_independent_overnight_sleep_witness() {
+        for (uptime, expected) in [(45, true), (86445, true), (21645, false)] {
+            let start = Sample {
+                monotonic: Instant::now(),
+                utc: 1_800_000_000,
+                local: 17 * 3600,
+                uptime,
+            };
+            let gate = Window {
+                start,
+                last_alive: Some(start.utc - 18 * 3600),
+                sleep_wake: (uptime != 45).then_some((18 * 3600 - 30, 45)),
+                clocks: || unreachable!(),
+            };
+            let slots: Vec<_> = (600..=21600)
+                .step_by(300)
+                .filter(|&secs| {
+                    gate.permits_at(
+                        Sample {
+                            monotonic: start.monotonic + Duration::from_secs(secs),
+                            utc: start.utc + secs,
+                            local: start.local + secs,
+                            uptime: start.uptime + secs,
+                        },
+                        Some(true),
+                    )
+                })
+                .collect();
+            let allowed = if expected {
+                vec![
+                    600, 900, 1200, 1500, 19800, 20100, 20400, 20700, 21000, 21300, 21600,
+                ]
+            } else {
+                vec![]
+            };
+            assert_eq!(slots, allowed, "uptime={uptime}");
+            if uptime == 86445 {
+                for witness in [
+                    None,
+                    Some((3600, 45)),
+                    Some((64810, 45)),
+                    Some((64770, 21600)),
+                ] {
+                    assert_eq!(
+                        Window {
+                            sleep_wake: witness,
+                            ..gate
+                        }
+                        .startup_age(),
+                        None
+                    );
+                }
+                assert_eq!(
+                    Window {
+                        last_alive: Some(start.utc - 60),
+                        ..gate
+                    }
+                    .startup_age(),
+                    None
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_cold_boot_may_catch_up_but_a_live_machine_does_not() {
-        let boot = Instant::now();
-        let gate = Window {
-            boot,
-            catch_up_until: Some(now() + 4 * 3600),
+        let start = Sample {
+            monotonic: Instant::now(),
+            utc: 1_800_000_000,
+            local: 17 * 3600,
+            uptime: 45,
         };
-        let later = boot + Duration::from_secs(601);
-        assert!(!gate.permits(750, boot, Some(true)));
-        assert!(gate.permits(750, later, Some(true)));
-        assert!(!gate.permits(750, later + Duration::from_secs(86400), Some(true)));
-        assert!(!Window {
-            boot,
-            catch_up_until: Some(now() - 1)
+        let gate = Window {
+            start,
+            last_alive: Some(start.utc - 18 * 3600),
+            sleep_wake: None,
+            clocks: || unreachable!(),
+        };
+        let after = |secs| Sample {
+            monotonic: start.monotonic + Duration::from_secs(secs),
+            utc: start.utc + secs,
+            local: (start.local + secs) % 86400,
+            uptime: start.uptime + secs,
+        };
+        let ready = after(600);
+        for (secs, allowed) in [
+            (599, false),
+            (600, true),
+            (1754, true),
+            (1755, false),
+            (2 * 3600, false),
+            (5 * 3600 + 1800, true),
+            (7 * 3600, true),
+            (7 * 3600 + 1800, false),
+            (86400 + 6 * 3600, false),
+        ] {
+            assert_eq!(gate.permits_at(after(secs), Some(true)), allowed, "{secs}");
         }
-        .permits(750, later, Some(true)));
-        assert!(!gate.permits(750, later, None));
-        assert!(!gate.permits(750, later, Some(false)));
-        assert!(!gate.permits(1020, later, Some(true)));
+        assert!(!gate.permits_at(ready, None));
+        assert!(!gate.permits_at(ready, Some(false)));
         assert!(!Window {
-            boot,
-            catch_up_until: None
+            last_alive: None,
+            ..gate
         }
-        .permits(750, later, Some(true)));
+        .permits_at(ready, Some(true)));
+        for wrong in [
+            Sample {
+                utc: ready.utc - 60,
+                ..ready
+            },
+            Sample {
+                utc: ready.utc + 3600,
+                ..ready
+            },
+            Sample {
+                local: ready.local + 3600,
+                ..ready
+            },
+            Sample { uptime: 1, ..ready },
+        ] {
+            assert!(!gate.permits_at(wrong, Some(true)));
+        }
+        let live = Window {
+            start: Sample {
+                uptime: 86400,
+                ..start
+            },
+            ..gate
+        };
+        for (secs, allowed) in [
+            (600, false),
+            (6 * 3600, false),
+            (10 * 3600, true),
+            (19 * 3600, false),
+        ] {
+            let sample = Sample {
+                uptime: 86400 + secs,
+                ..after(secs)
+            };
+            assert_eq!(live.permits_at(sample, Some(true)), allowed);
+        }
     }
 }

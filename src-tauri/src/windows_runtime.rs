@@ -4,6 +4,39 @@ use std::{io, mem::size_of};
 #[cfg(windows)]
 pub(crate) use platform::{clocks, own_tree, queues_empty, require_service_user};
 
+// Windows may preserve kernel uptime across a hybrid shutdown. Read the
+// last sleep and wake against the same 100 ns interrupt clock, never UTC.
+#[cfg(all(windows, not(debug_assertions), not(feature = "service-lab")))]
+pub(crate) fn sleep_wake_ages() -> Option<(u64, u64)> {
+    use windows_sys::Win32::System::{
+        Power::{CallNtPowerInformation, LastSleepTime, LastWakeTime},
+        WindowsProgramming::QueryInterruptTime,
+    };
+    let read = |level| {
+        let mut ticks = 0u64;
+        // SAFETY: both query levels take no input and return one ULONGLONG.
+        let status = unsafe {
+            CallNtPowerInformation(
+                level,
+                std::ptr::null(),
+                0,
+                std::ptr::from_mut(&mut ticks).cast(),
+                size_of::<u64>() as u32,
+            )
+        };
+        (status == 0 && ticks != 0).then_some(ticks)
+    };
+    let sleep = read(LastSleepTime)?;
+    let wake = read(LastWakeTime)?;
+    let mut current = 0u64;
+    // SAFETY: QueryInterruptTime writes a single ULONGLONG.
+    unsafe { QueryInterruptTime(&mut current) };
+    Some((
+        current.checked_sub(sleep)? / 10_000_000,
+        current.checked_sub(wake)? / 10_000_000,
+    ))
+}
+
 fn check_account(session: u32, actual: &str, expected: &str) -> io::Result<()> {
     if session != 0 || !expected.starts_with("S-1-5-80-") || actual != expected {
         return Err(io::Error::new(

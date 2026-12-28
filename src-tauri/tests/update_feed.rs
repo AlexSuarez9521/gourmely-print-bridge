@@ -74,7 +74,7 @@ async fn serve(responses: Vec<String>) -> (FeedClient, JoinHandle<Vec<String>>) 
 
 fn ok(body: &str) -> String {
     format!(
-        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+        "HTTP/1.1 200 OK\r\nDate: Thu, 01 Jan 1970 00:00:01 GMT\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     )
 }
@@ -138,4 +138,34 @@ async fn rejects_oversized_assets_with_and_without_content_length() {
         rejected(vec![ok(&"x".repeat(65536)), chunked]).await.0,
         "feed asset too large"
     );
+}
+
+#[tokio::test]
+async fn the_clock_must_agree_with_both_responses_before_authentication() {
+    let fresh = "Date: Sun, 06 Nov 1994 08:49:37 GMT\r\n";
+    for suspect in [
+        "",
+        "Date: invalid\r\n",
+        "Date: Sun, 06 Nov 1994 08:39:37 GMT\r\n",
+        "Date: Sun, 06 Nov 1994 09:49:37 GMT\r\n",
+        "Date: Sun, 06 Nov 1994 08:49:37 GMT\r\nDate: Sun, 06 Nov 1994 08:49:37 GMT\r\n",
+        fresh,
+    ] {
+        let dated = |date: &str| ok("{}").replace("Date: Thu, 01 Jan 1970 00:00:01 GMT\r\n", date);
+        let (client, task) = serve(vec![dated(fresh), dated(suspect)]).await;
+        let error = client
+            .manifest("invalid key", 784111777, None)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(task.await.unwrap().len(), 2);
+        assert_eq!(
+            error,
+            if suspect == fresh {
+                "invalid base64"
+            } else {
+                "untrusted feed clock"
+            }
+        );
+    }
 }

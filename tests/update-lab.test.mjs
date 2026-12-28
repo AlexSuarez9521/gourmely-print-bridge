@@ -84,3 +84,16 @@ test('live rehearsal refuses an unsupported host before any Windows actions', ()
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /Disposable hosted updater runner required/);
 });
+
+test('the MSI run exercises the real timing policy, not only the accelerated lab clock', () => {
+  const source = readFileSync(new URL('.github/workflows/service-msi.yml', cwd), 'utf8');
+  for (const name of [
+    'service_poll::tests::a_cold_boot_may_catch_up_but_a_live_machine_does_not',
+    'service_poll::tests::service_hybrid_start_requires_an_independent_overnight_sleep_witness',
+    'service_mode::upgrade_guard::tests::refuse_viewers_unknown_owners_and_busy_or_unknown_queues',
+    'maintenance::tests::service_close_needs_a_long_idle_after_the_last_print',
+    'service_update::tests::service_restart_cannot_reuse_a_previous_evening_after_interrupted_update',
+    'service_supervisor::tests::service_rechecks_the_spooler_after_staging',
+  ]) assert.ok(source.includes(name), name);
+  assert.match(source, /cargo test --release --locked --manifest-path src-tauri\/Cargo.toml --lib \$case -- --exact[^]*1 passed; 0 failed;/);
+});
