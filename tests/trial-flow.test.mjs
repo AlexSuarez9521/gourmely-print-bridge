@@ -52,3 +52,14 @@ test('the hosted rehearsal uses the same kit and verifies virtual output and an 
   assert.match(hosted, /machine-restored/);
   assert.match(hosted, /-Step Install/);
 });
+
+for (const probe of ['client', 'recovery']) {
+  test('timer guard: ' + probe, () => {
+    const result = spawnSync('pwsh', ['-NonInteractive','-NoProfile','-File','tests/trial-guards.ps1',probe], {
+      cwd: new URL('../', import.meta.url), timeout: 10000, encoding: 'utf8',
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /Guard probes passed/);
+  });
+}

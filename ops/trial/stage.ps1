@@ -29,6 +29,7 @@ try {
     $sum=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes(($hashes -join '')))).Replace('-','')
     if ($sum -ne $KitHash) { throw 'Untrusted kit. Nothing installed.' }
 } finally { $sha.Dispose() }
+[IO.File]::WriteAllLines((Join-Path $dst 'inventory.sha256'),[string[]]$hashes,[Text.Encoding]::ASCII)
 . "$dst\kit.ps1"
 Assert-TrialKit $KitHash
 Write-Host 'Kit staged. No changes to printing.'

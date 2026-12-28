@@ -71,8 +71,11 @@ function Invoke-TrialPaper([int]$number) {
     try {
         if (Test-TrialMark "paper$number-start") { throw 'Already attempted.' }
         Set-TrialMark "paper$number-start"
-        if ((Send-TrialPaper -Number $number -TrialId $record.Id) -ne $true) { throw 'No acknowledgement.' }
     } finally { $gate.Dispose() }
+    # Only the reservation is serialized. A stalled WSS exchange must
+    # never block the clock. The channel separately pins the service PID.
+    Assert-TrialWindow $record
+    if ((Send-TrialPaper -Number $number -TrialId $record.Id) -ne $true) { throw 'No acknowledgement.' }
     $after = Get-TrialBootWitness
     if ($after.BootUtc -ne $witness.BootUtc -or ($number -eq 2 -and !$after.NoInteractiveUser)) {
         throw 'The session changed during the test.'

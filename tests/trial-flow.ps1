@@ -30,7 +30,12 @@ function Set-TrialMark($name) { $flags[$name]=$true; Event $name }
 function Test-TrialMark($name) { $flags.ContainsKey($name) }
 function Start-ReturnClock { Event 'start'; if ($fail -eq 'timer') {throw 'timer'}; Set-TrialMark 'armed' }
 function Stop-ReturnClock { Event 'disarm' }
-function Open-TrialGate { [IO.MemoryStream]::new() }
+function Open-TrialGate {
+    if ($script:held -and $script:held.CanWrite) { throw 'Gate still held' }
+    $script:held=[IO.MemoryStream]::new()
+    $script:held
+}
+$script:held=$null
 function Stop-TrialDesktop($Desktop,$AcquireStop) {
     $lock=& $AcquireStop
     try { Event 'stop'; if ($fail -eq 'stop') {throw 'stop'} } finally { $lock.Dispose() }
@@ -50,7 +55,16 @@ function Wait-TrialService {
     if (!$online -or $fail -eq 'health') {throw 'unhealthy'}
 }
 function Test-TrialQueues { Event 'open'; return ($fail -ne 'queues') }
-function Send-TrialPaper($Number,$TrialId) { Event "paper$Number"; if ($fail -eq 'ack') { throw 'no ack' }; $true }
+function Send-TrialPaper($Number,$TrialId) {
+    Event "paper$Number"
+    if ($fail -eq 'ack') { throw 'no ack' }
+    if ($fail -eq 'stall') {
+        $script:now=$plan.Deadline
+        Invoke-TrialReturn -Timer
+        Event 'returned-during-send'
+    }
+    $true
+}
 function Assert-InstallerIdle { if ($pending) { throw 'installer running' } }
 function Assert-ReturnImage($hash) { if ($hash -ne $fromPackage) { throw 'incompatible' } }
 $pending=$false
@@ -77,6 +91,12 @@ Invoke-TrialStep Install
 $script:fail='ack'
 Reject { Invoke-TrialStep Paper1 }
 Check ($edition -eq 'legacy' -and (Test-TrialMark 'paper1-start'))
+Reset
+Invoke-TrialStep Install
+$script:fail='stall'
+Reject { Invoke-TrialStep Paper1 }
+Check ('returned-during-send' -in $events -and (Test-TrialMark 'done') -and (Test-TrialMark 'paper1-start'))
+Check ($edition -eq 'legacy' -and !(Test-TrialMark 'paper1-ok'))
 foreach ($case in 'same-boot','logged-in','ok') {
     Reset
     Invoke-TrialStep Install

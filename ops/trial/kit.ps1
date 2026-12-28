@@ -16,21 +16,36 @@ function Assert-PrivatePath([string]$Path) {
         ($item.PSIsContainer -and !$acl.AreAccessRulesProtected)) { throw 'Missing protected access.' }
 }
 
-function Assert-TrialKit([string]$Expected) {
+function Assert-TrialKit([string]$Expected, [ValidateSet('install','remove','restore')][string]$Phase='install') {
     if ($PSScriptRoot -ne 'C:\Program Files\GourmelyPrint Trial' -or $PSVersionTable.PSEdition -ne 'Desktop' -or
         ![Environment]::Is64BitProcess -or $Expected -notmatch '^[a-fA-F0-9]{64}$') { throw 'Use only the staged kit.' }
     Assert-PrivatePath $PSScriptRoot
+    Assert-TrialInventory $PSScriptRoot $Expected $Phase
+}
+
+function Assert-TrialInventory($Root,$Expected,$Phase) {
     $files = @('channel.ps1','clock.ps1','desktop.ps1','flow.ps1','history.ps1','kit.ps1','legacy-image.sha256','legacy.msi','return.ps1','service.msi','stage.ps1','trial.ps1')
-    $hashes=foreach ($file in $files) {
-        $path=Join-Path $PSScriptRoot $file
-        Assert-PrivatePath $path
-        (Get-FileHash -Algorithm SHA256 -LiteralPath $path -ErrorAction Stop).Hash
-    }
+    # The independently supplied kit digest binds every entry in fixed order.
+    # On recovery, don't require quarantined files that have no role left.
+    $index=Join-Path $Root 'inventory.sha256'
+    Assert-PrivatePath $index
+    $hashes=[IO.File]::ReadAllLines($index)
+    if ($hashes.Count -ne $files.Count -or ($hashes -cnotmatch '^[0-9A-F]{64}$')) { throw 'Invalid kit inventory.' }
     $sha=[Security.Cryptography.SHA256]::Create()
     try {
         $digest=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes(($hashes -join '')))).Replace('-','')
-        if ($hashes.Count -ne $files.Count -or $digest -ne $Expected) { throw 'Changed kit.' }
+        if ($digest -ne $Expected) { throw 'Changed kit inventory.' }
     } finally { $sha.Dispose() }
+    for ($i=0; $i -lt $files.Count; $i++) {
+        $file=$files[$i]
+        if ($Phase -ne 'install' -and $file -in @('channel.ps1','stage.ps1','trial.ps1')) { continue }
+        if ($Phase -eq 'restore' -and $file -eq 'service.msi') { continue }
+        $path=Join-Path $Root $file
+        Assert-PrivatePath $path
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $path -ErrorAction Stop).Hash -cne $hashes[$i]) {
+            throw 'Changed kit file.'
+        }
+    }
 }
 
 function Test-TrialMark($name) { Test-Path -LiteralPath (Join-Path $PSScriptRoot $name) -PathType Leaf }
@@ -85,7 +100,7 @@ function Assert-PreviousRestored {
     if (Get-PreviousCashier) { throw 'Migration still active.' }
 }
 function Invoke-TrialMsi([ValidateSet('install','remove','restore')]$operation) {
-    Assert-TrialKit $KitHash
+    Assert-TrialKit $KitHash -Phase $operation
     $package=if ($operation -eq 'restore') { 'legacy.msi' } else { 'service.msi' }
     $verb=if ($operation -eq 'remove') { '/x' } else { '/i' }
     $msi=Join-Path $PSScriptRoot $package
@@ -120,8 +135,12 @@ function Assert-InstallerIdle {
     # Include clients from other sessions, even when the original caller died.
     # The Windows Installer service itself can stay running between transactions.
     $engine=@(Get-CimInstance Win32_Service -Filter "Name='msiserver'" -Property ProcessId -ErrorAction Stop)
-    $clients=@(Get-CimInstance Win32_Process -Filter "Name='msiexec.exe'" -Property ProcessId -ErrorAction Stop)
-    if ($engine.Count -ne 1 -or ($clients | Where-Object { $_.ProcessId -ne $engine[0].ProcessId }) -or
+    $clients=@(Get-CimInstance Win32_Process -Filter "Name='msiexec.exe'" -Property ProcessId,ExecutablePath -ErrorAction Stop)
+    $images=@('C:\Windows\System32\msiexec.exe','C:\Windows\SysWOW64\msiexec.exe')
+    # Ignore unrelated namesakes. An unreadable client is not proof of idle.
+    if ($engine.Count -ne 1 -or ($clients | Where-Object {
+            $_.ProcessId -ne $engine[0].ProcessId -and (!$_.ExecutablePath -or $_.ExecutablePath -in $images)
+        }) -or
         (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\InProgress' -ErrorAction Stop)) {
         throw 'Windows Installer has not settled. Leave the clock armed.'
     }
