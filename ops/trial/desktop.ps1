@@ -1,0 +1,211 @@
+# Supervised 0.1.9 only. The independent return clock calls Restore again
+# after sign-in. No startup hook is left to race the user's own Run entry.
+function Get-LegacyHash {
+    $exe = 'C:\Program Files\GourmelyPrint Bridge\print-bridge.exe'
+    $file = Get-Item -LiteralPath $exe -ErrorAction Stop
+    if (($file.Attributes -bor $file.Directory.Attributes) -band [IO.FileAttributes]::ReparsePoint) { throw 'Image' }
+    $versions = @(foreach ($item in Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction Stop) {
+        if ($item.GetValue('DisplayName') -eq 'GourmelyPrint Bridge') { $item.GetValue('DisplayVersion') }
+    })
+    if ($versions.Count -ne 1 -or $versions[0] -notin @('0.1.9','0.1.9.0')) { throw 'Registration' }
+    return (Get-FileHash -LiteralPath $exe -Algorithm SHA256 -ErrorAction Stop).Hash
+}
+
+function Get-LegacyStatus {
+    $name = 'localhost.gourmelyhub.busticco.com'
+    $reply = & 'C:\Windows\System32\curl.exe' --disable --silent --fail --max-time 4 --noproxy '*' --resolve "$($name):8181:127.0.0.1" "https://$($name):8181/health"
+    if ($LASTEXITCODE) { throw 'Unavailable' }
+    $reply | ConvertFrom-Json -ErrorAction Stop
+}
+
+function Assert-LimitedDesktop($ProcessId) {
+    if (!('TrialDesktopToken' -as [type])) {
+        Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class TrialDesktopToken {
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, int id);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("advapi32.dll")] static extern bool OpenProcessToken(IntPtr p, uint access, out IntPtr token);
+    [DllImport("advapi32.dll")] static extern bool GetTokenInformation(IntPtr token, int info, out int value, int size, out int bytes);
+    public static bool Limited(int id) {
+        IntPtr process = OpenProcess(0x1000, false, id);
+        if (process == IntPtr.Zero) return false;
+        try {
+            IntPtr token;
+            if (!OpenProcessToken(process, 8, out token)) return false;
+            try {
+                int elevated, bytes;
+                return GetTokenInformation(token, 20, out elevated, 4, out bytes) && bytes == 4 && elevated == 0;
+            } finally { CloseHandle(token); }
+        } finally { CloseHandle(process); }
+    }
+}
+'@
+    }
+    if (![TrialDesktopToken]::Limited($ProcessId)) { throw 'Unexpected elevation' }
+}
+
+function Get-CashierShell {
+    $shells = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction Stop)
+    if (!$shells.Count) { return }
+    if ($shells.Count -ne 1 -or $shells[0].SessionId -le 0) { throw 'Ambiguous session' }
+    $user = Invoke-CimMethod -InputObject $shells[0] -MethodName GetOwner -ErrorAction Stop
+    $sidInfo = Invoke-CimMethod -InputObject $shells[0] -MethodName GetOwnerSid -ErrorAction Stop
+    if ($sidInfo.ReturnValue -ne 0 -or $user.ReturnValue -ne 0 -or !$user.Domain -or !$user.User) { throw 'Shell' }
+    [pscustomobject]@{Id=$shells[0].SessionId; Sid=$sidInfo.Sid; Account=($user.Domain+'\'+$user.User); ShellPid=$shells[0].ProcessId}
+}
+
+function Assert-Cashier($Shell) {
+    if (!$Shell -or $Shell.Sid -notmatch '^S-1-5-21-\d+-\d+-\d+-\d+$' -or $Shell.Sid -match '-(500|501)$') { throw 'Session' }
+    Assert-LimitedDesktop $Shell.ShellPid
+}
+
+function Get-LegacyProcesses {
+    Get-CimInstance Win32_Process -Filter "Name='print-bridge.exe'" -ErrorAction Stop
+}
+function Get-LegacyListeners {
+    Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object LocalPort -eq 8181
+}
+function Assert-NoPrintService {
+    if (Get-CimInstance Win32_Service -Filter "Name='GourmelyPrint'" -ErrorAction Stop) { throw 'Service exists' }
+}
+
+function Get-TrialDesktop {
+    [CmdletBinding()]param()
+    try {
+        $ErrorActionPreference = 'Stop'
+        Assert-NoPrintService
+        $cashier = Get-CashierShell
+        Assert-Cashier $cashier
+        $exe = 'C:\Program Files\GourmelyPrint Bridge\print-bridge.exe'
+        $rows = @(Get-LegacyProcesses)
+        if ($rows.Count -ne 1 -or $rows[0].SessionId -ne $cashier.Id -or $rows[0].ExecutablePath -ne $exe) { throw 'Process' }
+        $id = [int]$rows[0].ProcessId
+        $pin = Get-Process -Id $id -ErrorAction Stop
+        try {
+            $null = $pin.Handle
+            $who = Invoke-CimMethod -InputObject $rows[0] -MethodName GetOwnerSid -ErrorAction Stop
+            if ($who.ReturnValue -ne 0 -or $who.Sid -cne $cashier.Sid -or $pin.Path -ne $exe) { throw 'Owner' }
+            Assert-LimitedDesktop $id
+            $hash = Get-LegacyHash
+            if ($hash -notmatch '^[a-f0-9]{64}$') { throw 'Image' }
+            foreach ($sample in 1,2) {
+                $listeners = @(Get-LegacyListeners)
+                if ($listeners.Count -ne 1 -or $listeners[0].LocalAddress -ne '127.0.0.1' -or
+                    $listeners[0].OwningProcess -ne $id -or $pin.HasExited) { throw 'Listener' }
+                $status = Get-LegacyStatus
+                if ($status.ok -isnot [bool] -or !$status.ok -or $status.version -cne '0.1.9' -or
+                    $status.configuration_security -or $status.relay.paired -isnot [bool] -or !$status.relay.paired -or
+                    $status.relay.connected -isnot [bool] -or $status.relay.ledger_recovered -or
+                    $status.local_print_intents.ok -isnot [bool] -or !$status.local_print_intents.ok) { throw 'Health' }
+                if ($sample -eq 1) { Start-Sleep -Milliseconds 400 }
+            }
+            if ($pin.HasExited -or @(Get-LegacyProcesses).Count -ne 1) { throw 'Unstable process' }
+            [pscustomobject]@{Sid=[string]$who.Sid; ProcessId=$id; Hash=$hash; Connected=$status.relay.connected
+                StartedUtcTicks=[string]$pin.StartTime.ToUniversalTime().Ticks}
+        } finally { $pin.Dispose() }
+    } catch { throw 'Trial desktop identity or health could not be verified.' }
+}
+
+function Assert-LegacyIdle {
+    $printers = @(Get-Printer -ErrorAction Stop)
+    if (!$printers.Count) { throw 'No queues' }
+    foreach ($item in $printers) {
+        if (!$item.Name -or @(Get-PrintJob -PrinterName $item.Name -ErrorAction Stop).Count) { throw 'Queue not idle' }
+    }
+}
+
+function Stop-TrialDesktop {
+    [CmdletBinding()]param([Parameter(Mandatory)]$Desktop,[Parameter(Mandatory)][scriptblock]$AcquireStop)
+    try {
+        $ErrorActionPreference = 'Stop'
+        $pin = Get-Process -Id ([int]$Desktop.ProcessId) -ErrorAction Stop
+        try {
+            # Force acquisition before rechecking. Never reopen by name to kill.
+            $null = $pin.Handle
+            $live = Get-TrialDesktop
+            if ($live.Sid -cne $Desktop.Sid -or $live.Hash -ne $Desktop.Hash -or
+                $live.ProcessId -ne $Desktop.ProcessId -or $live.StartedUtcTicks -cne $Desktop.StartedUtcTicks -or
+                [string]$pin.StartTime.ToUniversalTime().Ticks -cne $live.StartedUtcTicks) { throw 'Changed worker' }
+            Assert-LegacyIdle
+            $lease = & $AcquireStop
+            try {
+                if (!$lease -or $pin.HasExited) { throw 'Exited' }
+                $pin.Kill()
+                if (!$pin.WaitForExit(10000)) { throw 'Timeout' }
+            } finally { if ($lease) { $lease.Dispose() } }
+        } finally { $pin.Dispose() }
+        if ((Get-LegacyProcesses) -or (Get-LegacyListeners)) { throw 'Still running' }
+        Assert-LegacyIdle
+    } catch { throw 'Trial desktop did not reach a verified idle stop.' }
+}
+
+function Get-OwnedLaunch($Name,$Cashier,$Exe) {
+    $found = @(Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object TaskName -eq $Name)
+    if (!$found.Count) { return }
+    $entry = $found[0]
+    if ($found.Count -ne 1 -or $entry.Description -cne "GourmelyPrint one-shot $Name" -or
+        $entry.Triggers -or @($entry.Actions).Count -ne 1 -or $entry.Actions[0].Execute -ne $Exe -or
+        $entry.Actions[0].Arguments -or $entry.Actions[0].WorkingDirectory -ne 'C:\Program Files\GourmelyPrint Bridge' -or
+        $entry.Principal.UserId -notin @($Cashier.Sid,$Cashier.Account) -or
+        $entry.Principal.LogonType -ne 'Interactive' -or $entry.Principal.RunLevel -ne 'Limited') { throw 'Unowned task' }
+    return $entry
+}
+
+function Restore-TrialDesktop {
+    [CmdletBinding()]param([Parameter(Mandatory)]$Desktop)
+    try {
+        $ErrorActionPreference = 'Stop'
+        Assert-NoPrintService
+        if ($Desktop.Hash -notmatch '^[a-f0-9]{64}$' -or (Get-LegacyHash) -ne $Desktop.Hash -or
+            $Desktop.Sid -notmatch '^S-1-5-21-\d+-\d+-\d+-\d+$') { throw 'Invalid original' }
+        $cashier = Get-CashierShell
+        if (!$cashier) {
+            if ((Get-LegacyProcesses) -or (Get-LegacyListeners)) { throw 'Unknown session owner' }
+            return $false
+        }
+        Assert-Cashier $cashier
+        if ($cashier.Sid -cne $Desktop.Sid) { throw 'Wrong user' }
+        $exe = 'C:\Program Files\GourmelyPrint Bridge\print-bridge.exe'
+        $name = "GourmelyPrint-Trial019-$($Desktop.Hash.Substring(0,20))-$([int]$Desktop.ProcessId)"
+        $owned = Get-OwnedLaunch $name $cashier $exe
+        if (!(Get-LegacyProcesses)) {
+            # Let the existing HKCU startup entry win. Never launch through
+            # this elevated process and never arm an independent logon trigger.
+            Start-Sleep -Seconds 8
+            if (!(Get-LegacyProcesses)) {
+                if (!$owned) {
+                    $action = New-ScheduledTaskAction -Execute $exe -WorkingDirectory 'C:\Program Files\GourmelyPrint Bridge'
+                    $principal = New-ScheduledTaskPrincipal -UserId $cashier.Sid -LogonType Interactive -RunLevel Limited
+                    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+                    Register-ScheduledTask -TaskName $name -TaskPath '\' -Description "GourmelyPrint one-shot $name" -Action $action -Principal $principal -Settings $settings | Out-Null
+                    $owned = Get-OwnedLaunch $name $cashier $exe
+                }
+                if (!$owned) { throw 'Missing task' }
+                if ($owned.State -eq 'Ready') {
+                    $last = (Get-ScheduledTaskInfo -TaskName $name -TaskPath '\').LastRunTime
+                    if ($last -ge [datetime]'2000-01-01') { throw 'Already attempted' }
+                    Assert-NoPrintService
+                    $current = Get-CashierShell
+                    Assert-Cashier $current
+                    if ($current.Sid -cne $cashier.Sid -or $current.Id -ne $cashier.Id -or
+                        (Get-LegacyHash) -ne $Desktop.Hash -or (Get-LegacyListeners)) { throw 'Preflight changed' }
+                    if (!(Get-LegacyProcesses)) { Start-ScheduledTask -TaskName $name -TaskPath '\' }
+                }
+                for ($i=0; $i -lt 30 -and !(Get-LegacyProcesses); $i++) { Start-Sleep -Milliseconds 500 }
+                Start-Sleep -Seconds 3
+            }
+        }
+        $healthy = Get-TrialDesktop
+        if ($healthy.Hash -ne $Desktop.Hash -or $healthy.Sid -cne $Desktop.Sid) { throw 'Recovery mismatch' }
+        if (Get-OwnedLaunch $name $cashier $exe) {
+            Unregister-ScheduledTask -TaskPath '\' -TaskName $name -Confirm:$false
+            if (Get-OwnedLaunch $name $cashier $exe) { throw 'Cleanup' }
+            $after = Get-TrialDesktop
+            if ($after.ProcessId -ne $healthy.ProcessId -or $after.StartedUtcTicks -cne $healthy.StartedUtcTicks -or
+                $after.Hash -ne $Desktop.Hash -or $after.Sid -cne $Desktop.Sid) { throw 'Process changed' }
+        }
+        return $true
+    } catch { throw 'Trial desktop return could not be verified.' }
+}
