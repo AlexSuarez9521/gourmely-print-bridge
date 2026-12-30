@@ -3,6 +3,12 @@ import { strict as assert } from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
+test('an open status window cannot block the return, and no other deferred result passes', () => {
+  const result = spawnSync('pwsh', ['-NoProfile', '-File', 'tests/trial-msi.ps1'], { cwd: new URL('..', import.meta.url), encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.match(result.stdout, /Trial MSI outcomes passed/);
+});
+
 test('the local return is armed before cutover and can recover without a desktop or network', () => {
   const result = spawnSync('pwsh', ['-NonInteractive', '-NoProfile', '-File', 'tests/trial-flow.ps1'], {
     cwd: new URL('../', import.meta.url), timeout: 20000, encoding: 'utf8',

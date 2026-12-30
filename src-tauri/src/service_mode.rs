@@ -17,6 +17,7 @@ pub fn engine_version() -> &'static str {
 pub enum Mode {
     Exit,
     Desktop,
+    Startup,
     Viewer,
     Service,
     Engine,
@@ -45,10 +46,38 @@ pub fn dispatch(
         };
     }
     Ok(if windows_release {
-        Mode::Viewer
+        // 0.1.9 leaves a logon entry without arguments. Only the Start menu
+        // shortcut asks for a window.
+        if args.len() == 1 && args[0] == "--status" {
+            Mode::Viewer
+        } else {
+            Mode::Startup
+        }
     } else {
         Mode::Desktop
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServiceState {
+    Running,
+    Down,
+    Missing,
+}
+
+/// Whether a logon start must tell the cashier that nothing will print.
+/// Windows may sign in first, so allow the service one minute to start.
+pub fn startup_needs_notice(
+    mut state: impl FnMut() -> ServiceState,
+    mut wait: impl FnMut(),
+) -> bool {
+    for _ in 0..60 {
+        if state() != ServiceState::Down {
+            return false;
+        }
+        wait();
+    }
+    state() == ServiceState::Down
 }
 
 #[derive(Debug, PartialEq, Eq)]

@@ -1,5 +1,9 @@
 //! Read-only Windows service snapshot. Never open configuration or printers.
-use std::ptr::{null, null_mut};
+use crate::service_mode::{startup_needs_notice, ServiceState};
+use std::{
+    ptr::{null, null_mut},
+    time::Duration,
+};
 use windows_sys::{
     core::w,
     Win32::{
@@ -28,14 +32,17 @@ fn state() -> Option<u32> {
     }
 }
 
-pub fn show() {
-    let text = match state() {
-        Some(SERVICE_RUNNING) => w!("El servicio de impresión está activo. Esta ventana no comprueba la conexión con las impresoras."),
-        Some(SERVICE_START_PENDING) => w!("El servicio de impresión está iniciando. Vuelve a consultar en unos segundos."),
-        Some(SERVICE_STOP_PENDING) => w!("El servicio de impresión se está deteniendo."),
-        Some(SERVICE_STOPPED) => w!("El servicio de impresión está detenido. Comunícate con soporte."),
-        _ => w!("No se pudo consultar el estado del servicio de impresión. Comunícate con soporte."),
-    };
+// A window nobody closes would keep the installed image in use, block the next
+// installer and stay in front of the point of sale.
+fn close_after(limit: Duration) {
+    let _ = std::thread::Builder::new().spawn(move || {
+        std::thread::sleep(limit);
+        std::process::exit(0);
+    });
+}
+
+fn message(text: windows_sys::core::PCWSTR, limit: Duration) {
+    close_after(limit);
     // SAFETY: no parent window; both wide strings have static lifetime.
     unsafe {
         MessageBoxW(
@@ -45,4 +52,30 @@ pub fn show() {
             MB_OK | MB_ICONINFORMATION,
         );
     }
+}
+
+/// The logon entry left by the desktop version. Silent when printing works.
+pub fn startup() {
+    let read = || match state() {
+        Some(SERVICE_RUNNING) => ServiceState::Running,
+        Some(_) => ServiceState::Down,
+        None => ServiceState::Missing,
+    };
+    if startup_needs_notice(read, || std::thread::sleep(Duration::from_secs(1))) {
+        message(
+            w!("El programa de impresión no arrancó. Las comandas no van a salir en papel. Reinicia el computador y, si sigue igual, comunícate con soporte."),
+            Duration::from_secs(600),
+        );
+    }
+}
+
+pub fn show() {
+    let text = match state() {
+        Some(SERVICE_RUNNING) => w!("El servicio de impresión está activo. Esta ventana no comprueba la conexión con las impresoras."),
+        Some(SERVICE_START_PENDING) => w!("El servicio de impresión está iniciando. Vuelve a consultar en unos segundos."),
+        Some(SERVICE_STOP_PENDING) => w!("El servicio de impresión se está deteniendo."),
+        Some(SERVICE_STOPPED) => w!("El servicio de impresión está detenido. Comunícate con soporte."),
+        _ => w!("No se pudo consultar el estado del servicio de impresión. Comunícate con soporte."),
+    };
+    message(text, Duration::from_secs(60));
 }

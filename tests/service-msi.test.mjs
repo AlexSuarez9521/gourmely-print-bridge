@@ -157,6 +157,17 @@ test('upgrade proof rejects unrelated MSI failures, early aborts and changed own
   assert.match(probe.stdout, /upgrade probes passed/);
 });
 
+test('the logon entry stays silent; only the Start menu asks for the status window', () => {
+  const wxs = readContract('ops/msi/service.wxs');
+  assert.match(wxs, /<Shortcut Id="Viewer"[^>]*Arguments="--status"[^>]*Advertise="yes"/);
+  const main = readContract('src-tauri/src/main.rs');
+  assert.match(main, /Mode::Startup => \{\s+print_bridge_lib::service_viewer::startup\(\)/);
+  const viewer = readContract('src-tauri/src/service_viewer.rs');
+  // No window may outlive its reader and keep the installed image in use.
+  assert.match(viewer, /fn close_after[\s\S]+?process::exit\(0\)/);
+  assert.equal(viewer.match(/MessageBoxW\(/g)?.length, 1);
+});
+
 test('the outgoing MSI owns rollback; the probe only observes startup and health', () => {
   const probe = readContract('ops/msi/upgrade.ps1');
   assert.doesNotMatch(probe, /Start-Service|Restart-Service|sc(?:\.exe)?\s+start|\.StartService\(/i);

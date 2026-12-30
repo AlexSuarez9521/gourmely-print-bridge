@@ -1,13 +1,13 @@
 //! Portable process policy. No SCM, device, network or real configuration.
 #[path = "../src/service_mode.rs"]
 mod service_mode;
-use service_mode::{dispatch, supervise, Mode, Phase};
+use service_mode::{dispatch, startup_needs_notice, supervise, Mode, Phase, ServiceState};
 use std::{ffi::OsString, io};
 
 #[test]
 fn only_exact_service_invocation_can_register_with_scm() {
     for arg in [vec![], vec!["--autostart".into()], vec!["--Service".into()]] {
-        assert_eq!(dispatch(&arg, Ok(false), true), Ok(Mode::Viewer));
+        assert_eq!(dispatch(&arg, Ok(false), true), Ok(Mode::Startup));
         assert_eq!(dispatch(&arg, Ok(false), false), Ok(Mode::Desktop));
     }
     let service = OsString::from("--service");
@@ -19,6 +19,48 @@ fn only_exact_service_invocation_can_register_with_scm() {
     for args in [[service.clone(), "extra".into()], ["other".into(), service]] {
         assert!(dispatch(&args, Ok(false), true).is_err());
     }
+}
+
+// The cashier's logon entry of 0.1.9 starts this executable without arguments.
+// A window there would wait for a click and keep the image in use.
+#[test]
+fn only_an_explicit_request_opens_the_status_window() {
+    let status = OsString::from("--status");
+    assert_eq!(
+        dispatch(std::slice::from_ref(&status), Ok(false), true),
+        Ok(Mode::Viewer)
+    );
+    assert_eq!(
+        dispatch(&[status.clone(), "extra".into()], Ok(false), true),
+        Ok(Mode::Startup)
+    );
+    assert_eq!(dispatch(&[status], Ok(false), false), Ok(Mode::Desktop));
+}
+
+#[test]
+fn logon_start_is_silent_unless_the_service_stays_down() {
+    use ServiceState::*;
+    let run = |states: &[ServiceState]| {
+        let (mut reads, mut waits) = (0, 0);
+        let notice = startup_needs_notice(
+            || {
+                let state = states[reads.min(states.len() - 1)];
+                reads += 1;
+                state
+            },
+            || waits += 1,
+        );
+        (notice, waits)
+    };
+    assert_eq!(run(&[Running]), (false, 0));
+    // Windows can sign in before the service has finished starting.
+    assert_eq!(run(&[Down, Down, Running]), (false, 2));
+    // Removed while waiting: a return to the desktop program is in progress.
+    assert_eq!(run(&[Down, Missing]), (false, 1));
+    assert_eq!(run(&[Missing]), (false, 0));
+    let (notice, waits) = run(&[Down]);
+    assert!(notice);
+    assert_eq!(waits, 60);
 }
 
 #[test]

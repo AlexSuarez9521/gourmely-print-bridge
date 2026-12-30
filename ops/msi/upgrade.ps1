@@ -52,6 +52,19 @@ function Assert-RollbackRefusal([bool]$Paired) {
     Write-Host "Disabled rollback refused before removal; supervisor and engine unchanged; paired=$Paired."
 }
 
+# The desktop version leaves a logon entry that starts the installed program
+# without arguments. On a till nobody may be there to close a window.
+function Assert-QuietStart([bool]$Paired) {
+    $quiet = Start-Process $exe -PassThru
+    if (!$quiet.WaitForExit(5000)) { throw 'Logon start stayed open with a healthy service' }
+    if ($quiet.ExitCode -ne 0) { throw 'Logon start failed' }
+    $status = Start-Process $exe -ArgumentList '--status' -PassThru
+    if ($status.WaitForExit(3000)) { throw 'The requested status window did not open' }
+    if (!$status.WaitForExit(75000)) { throw 'The status window did not close by itself' }
+    Healthy '0.2.0' $Paired | Out-Null
+    Write-Host "Logon start silent; requested status window closed by itself; paired=$Paired."
+}
+
 function Assert-ViewerRefusal([bool]$Paired) {
     $supervisor = (Service).ProcessId
     $engine = Get-TrialOwner
@@ -246,6 +259,7 @@ function Invoke-UpgradeProbe([bool]$Paired) {
 
     Assert-RollbackRefusal $Paired
     if ((Get-ServiceProduct) -cne $id) { throw 'Disabled rollback refusal changed the package' }
+    if ($Paired) { Assert-QuietStart $Paired }
     Assert-ViewerRefusal $Paired
     if ((Get-ServiceProduct) -cne $id) { throw 'Viewer refusal changed the package' }
     Transaction next -InjectFailure

@@ -45,7 +45,7 @@
           <Component Id="Bridge" Guid="46f87398-9c96-477a-a2d7-a276f6b232e3" Win64="yes">
             <File Id="BridgeExe" Name="print-bridge.exe" Source="$(var.Exe)" KeyPath="yes">
               <Shortcut Id="Viewer" Directory="ProgramMenuFolder" Name="GourmelyPrint Bridge"
-                        WorkingDirectory="BridgeFolder" Advertise="yes" />
+                        WorkingDirectory="BridgeFolder" Arguments="--status" Advertise="yes" />
             </File>
             <RegistryValue Root="HKLM" Key="SOFTWARE\GourmelyPrint\Installer"
                            Name="ServiceProduct" Type="string" Value="[ProductCode]" />

@@ -160,7 +160,11 @@ function Invoke-TrialMsi([ValidateSet('install','remove','restore')]$operation,$
     if ($LaunchGate) { $LaunchGate.Dispose() }
     try {
         if (!$p.WaitForExit(120000)) { throw 'MSI timeout. Do not kill Windows Installer.' }
-        if ($p.ExitCode -ne 0) { throw "MSI $operation failed: $($p.ExitCode)" }
+        # 3010 on removal: the product is gone and an open window only defers
+        # deleting its old image. Anything else, or on another phase, is a failure.
+        if ($p.ExitCode -ne 0 -and !($operation -eq 'remove' -and $p.ExitCode -eq 3010)) {
+            throw "MSI $operation failed: $($p.ExitCode)"
+        }
     } finally { $p.Dispose() }
 }
 

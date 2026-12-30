@@ -43,7 +43,7 @@ function Assert-Absent {
     }
 }
 
-function Transaction($package, [switch]$Remove, [switch]$Busy, [switch]$InjectFailure, [switch]$Viewer, [switch]$NoRollback) {
+function Transaction($package, [switch]$Remove, [switch]$Busy, [switch]$InjectFailure, [switch]$Viewer, [switch]$NoRollback, [switch]$InUse) {
     if ($NoRollback -and ($package -ne 'next' -or $Busy -or $Remove -or $InjectFailure -or $Viewer)) {
         throw 'Wrong rollback refusal target'
     }
@@ -60,6 +60,13 @@ function Transaction($package, [switch]$Remove, [switch]$Busy, [switch]$InjectFa
     $log = Join-Path $env:RUNNER_TEMP "$([guid]::NewGuid()).log"
     $p = Start-Process msiexec.exe -ArgumentList "$verb `"$file`" /qn /norestart$fault /l*v! `"$log`"" -PassThru
     if (!$p.WaitForExit(120000)) { throw "MSI timeout: $package $verb" }
+    if ($InUse) {
+        if (!$Remove) { throw 'Wrong in-use target' }
+        # 3010: Windows removed the product and only defers deleting the open image.
+        if ($p.ExitCode -notin 0,3010) { throw "Removal with an open window failed: $($p.ExitCode)" }
+        Write-Host "$verb $package with an open status window: MSI status $($p.ExitCode)"
+        return
+    }
     if ($p.ExitCode -ne 0 -or $Busy -or $InjectFailure -or $Viewer -or $NoRollback) {
         Write-Host "$verb $package MSI status $($p.ExitCode); expecting busy=$Busy"
         $details = Read-LabLog $log
@@ -231,8 +238,13 @@ if ($opened.Count -ne 1 -or $opened[0].canOpen -isnot [bool] -or !$opened[0].can
     throw 'No positive read-only queue proof'
 }
 Write-Host 'Service opened the virtual queue; no print jobs.'
+# A cashier may be reading the status window when the return begins.
+$open = Start-Process $exe -ArgumentList '--status' -PassThru
+if ($open.WaitForExit(3000)) { throw 'No status window for the in-use removal' }
 $timer = [Diagnostics.Stopwatch]::StartNew()
-Transaction service -Remove
+Transaction service -Remove -InUse
+if ((Registered) -or (Service) -or (Previous)) { throw 'In-use removal left the service behind' }
+if (!$open.WaitForExit(75000)) { throw 'Status window outlived its product' }
 Assert-Absent
 if ((AclSnapshot) -cne $acl -or (Get-FileHash $config).Hash -cne $configHash) { throw 'Unsafe return to legacy' }
 Transaction legacy

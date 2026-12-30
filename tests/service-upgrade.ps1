@@ -213,9 +213,10 @@ Test-PairedHeartbeat
 # even if the resulting service would pass every other health check.
 function Test-Rollback([bool]$Paired, [string]$RestoredState) {
     $sid = 'station'
-    $fixture = @{ starts=0; state='Running'; next=0; checks=0; snapshots=0; pid=42; refused=0; policy=0 }
+    $fixture = @{ starts=0; state='Running'; next=0; checks=0; snapshots=0; pid=42; refused=0; policy=0; quiet=0 }
     function Stop-ProbeService { throw 'Service stopped before a transaction' }
     function Assert-RollbackRefusal($Paired) { $fixture.policy++ }
+    function Assert-QuietStart($Paired) { if (!$Paired) { throw 'Quiet start belongs to a paired station' }; $fixture.quiet++ }
     function Assert-ViewerRefusal($Paired) {
         if ((Service).State -ne 'Running') { throw 'Refusal started with a stopped service' }
         $fixture.refused++
@@ -253,7 +254,7 @@ function Test-Rollback([bool]$Paired, [string]$RestoredState) {
         return
     }
     if ($fixture.starts -or $RestoredState -eq 'Stopped') { throw 'Accepted lab-assisted rollback' }
-    if ($fixture.policy -ne 1 -or $fixture.refused -ne 1 -or $fixture.next -ne 1 -or $fixture.checks -ne 2 -or $fixture.snapshots -ne 3) { throw 'Skipped upgrade proof' }
+    if ($fixture.policy -ne 1 -or $fixture.refused -ne 1 -or $fixture.quiet -ne [int]$Paired -or $fixture.next -ne 1 -or $fixture.checks -ne 2 -or $fixture.snapshots -ne 3) { throw 'Skipped upgrade proof' }
 }
 foreach ($pairedCase in $false,$true) {
     foreach ($stateCase in 'Stopped','Start Pending','Running') { Test-Rollback $pairedCase $stateCase }
