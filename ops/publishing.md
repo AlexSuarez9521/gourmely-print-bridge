@@ -14,53 +14,49 @@ again. The feed is a prerelease because GitHub never shows one as «latest».
 
 ## Prepare GitHub once
 
-Only the owner, or somebody with his permission. In this order.
+| | State on 31 December 2026 |
+|---|---|
+| New signing key, `DEA28817609B5517` | **done**; the program trusts only this one |
+| Environment `release`: the owner approves, only `main`, administrators cannot bypass | **done** |
+| Both secrets of the new key inside `release` | **done** |
+| The owner's second copy of the key, outside his computer | left |
+| Variable `FEED_STATIONS` in `release` | left, before the first update |
+| Rule for the branch `main` | left |
+| Cloudflare token in its own environment | left |
+| These workflows merged into `main` | left, before the first update and before 8 February 2027 |
 
-### 1. A new signing key, before the first definitive 0.2.0
+### 1. The signing key
 
 An installed 0.2.x trusts only the public half inside it, and changing it later
-takes another installer. The current key (`e4ac95a8282c0670`) has been readable
-by any branch of this repository, and no shop has 0.2.0 yet, so this is the free
-moment. On the owner's own computer, not in a shared session and not by an agent:
+takes another installer in every shop. The key of 0.1.x
+(`E4AC95A8282C0670`) could be read by any branch, so 0.2 has its own. **Only a
+candidate built after that change may be installed.** `tests/signing-key.test.mjs`
+fails if the key changes or if another one appears.
 
-1. In a copy of this repository: `npm ci --ignore-scripts`
-2. `npx tauri signer generate -w "$HOME/gourmelyprint-0.2.key"`
-   It asks for a password twice. Use a long one from the password manager. It
-   writes `gourmelyprint-0.2.key` (private) and `gourmelyprint-0.2.key.pub`.
-3. Save the private file **and** its password in the password manager, and one
-   more copy outside this computer. Without them no shop can be updated again.
-4. Send only the content of the `.pub` file. It goes in
-   `src-tauri/tauri.conf.json`, `plugins.updater.pubkey`, in a commit of its own.
-5. Check that both halves belong together, from the copy with that commit:
-   `echo test > /tmp/t && npx tauri signer sign -f "$HOME/gourmelyprint-0.2.key" /tmp/t && node ops/feed/verify.mjs /tmp/t`
-   It must answer `verified`.
-6. Push to `lab/m649-combined`. **Only the candidate of that run may be
-   installed**: an earlier one carries the old key.
-7. Delete the private file from the computer after step 2 below. Keep the old
-   key too: 0.1.x still trusts it, although nothing is published for 0.1.x.
+Left for the owner: a second copy of the encrypted private file **and** of its
+password, outside this computer. If both are lost no shop can be updated again.
+Nobody else needs them, and no agent may look for them, read them or print them.
+
+The old repository secrets with the same names stay: installed 0.1.x trust that
+key. The jobs that sign run inside `release`, whose secrets win over those of
+the repository, and `ops/feed` checks every signature with the program's own key
+before anything is published. A mistake there stops the run.
 
 ### 2. The protected environment
 
-Until it exists the two workflows refuse to continue. GitHub creates a missing
-environment **without** protection when a job names it, so create it first.
+`release` only accepts `main`, so **nothing can be signed before the merge**.
+Installing a candidate does not need a signature: compare its hashes with the
+ones of the green run.
 
-1. **Settings → Environments → New environment**, name `release`, **Configure
-   environment**.
-2. **Required reviewers**: tick it, add the owner's account, **Save protection
-   rules**. Leave «Prevent self-review» off while one person does both.
-3. Untick **Allow administrators to bypass configured protection rules**.
-4. **Deployment branches and tags → Selected branches and tags → Add deployment
-   branch or tag rule**: `main`. Add `lab/m649-combined` only to sign before the
-   merge, and remove it afterwards.
-5. **Environment secrets → Add environment secret**, twice, with the **new** key:
-   `TAURI_SIGNING_PRIVATE_KEY` (the whole content of the private file) and
-   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
-6. **Environment variables → Add environment variable**: `FEED_STATIONS`, the
-   station identifiers separated by spaces.
-7. **Settings → Secrets and variables → Actions**: delete the two repository
-   secrets with the same names.
-8. **Settings → Branches → Add branch ruleset** for `main`: require a pull
-   request, block force pushes. A new certificate reaches the shops from there.
+Both workflows read the environment first and stop if it asks nobody. Left:
+
+1. **Settings → Environments → release → Environment variables → Add environment
+   variable**: `FEED_STATIONS`, the station identifiers separated by spaces.
+2. **Settings → Rules → Rulesets → New ruleset → New branch ruleset**. Name
+   `main`, **Enforcement status: Active**, **Target branches → Add target →
+   Include default branch**. Tick **Restrict deletions**, **Require a pull
+   request before merging** and **Block force pushes**. Create it. A certificate
+   merged there is offered to the shops, after the approval.
 
 ### 3. The Cloudflare token
 
@@ -96,8 +92,7 @@ program than certbot's Cloudflare plugin, which writes in the original zone.
 1. Push to `lab/m649-combined` and wait for the green run.
 2. For the installer itself, **Sign a proved candidate** with that number and
    its commit; updates do not need it. The
-   summary shows version and hashes; compare them and approve. Until the merge
-   to `main`: `gh workflow run release.yml --ref lab/m649-combined -f run_id=… -f commit=…`
+   summary shows version and hashes; compare them and approve.
 3. **Update the shops → offer**, with the number of the **rehearsal** run and
    **one station**. The summary shows commit, version, engine hash, stations and
    run. Compare them and approve. It only accepts a green run of
