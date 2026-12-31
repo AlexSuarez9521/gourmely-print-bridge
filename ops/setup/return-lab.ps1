@@ -35,11 +35,11 @@ function Watch-While([scriptblock]$Mine, [scriptblock]$Until, [int]$Seconds) {
     while ($clock.Elapsed.TotalSeconds -lt $Seconds) {
         if ($clock.ElapsedMilliseconds -ge $next) { $next = $clock.ElapsedMilliseconds + 1000; foreach ($id in @(& $Mine)) { $ids[[int]$id] = 1 }; if (& $Until) { break } }
         foreach ($id in @($ids.Keys)) {
-            $process = Get-Process -Id $id -ErrorAction SilentlyContinue
-            if (!$process) { $ids.Remove($id); continue }
-            $top.handles = [Math]::Max($top.handles, $process.HandleCount)
-            $top.megabytes = [Math]::Max($top.megabytes, [int]($process.WorkingSet64 / 1MB))
-            try { $top.processor = [Math]::Max($top.processor, [Math]::Round($process.TotalProcessorTime.TotalSeconds, 1)) } catch { }
+            $one = Get-Process -Id $id -ErrorAction SilentlyContinue
+            if (!$one) { $ids.Remove($id); continue }
+            $top.handles = [Math]::Max($top.handles, $one.HandleCount)
+            $top.megabytes = [Math]::Max($top.megabytes, [int]($one.WorkingSet64 / 1MB))
+            try { $top.processor = [Math]::Max($top.processor, [Math]::Round($one.TotalProcessorTime.TotalSeconds, 1)) } catch { }
         }
         Start-Sleep -Milliseconds 50
     }
@@ -52,7 +52,16 @@ function Add-Row([string]$What, [int]$Keys, $Seconds, $Top) {
 }
 
 # ---- the function alone -----------------------------------------------------
-$code = & $shell -NoProfile -Command "`$i = New-Object -ComObject WindowsInstaller.Installer; `$d = `$i.GetType().InvokeMember('OpenDatabase','InvokeMethod',`$null,`$i,@('$Kit\service.msi',0)); `$v = `$d.GetType().InvokeMember('OpenView','InvokeMethod',`$null,`$d,@('SELECT Value FROM Property WHERE Property=''ProductCode''')); [void]`$v.GetType().InvokeMember('Execute','InvokeMethod',`$null,`$v,`$null); `$r = `$v.GetType().InvokeMember('Fetch','InvokeMethod',`$null,`$v,`$null); `$r.GetType().InvokeMember('StringData','GetProperty',`$null,`$r,@(1))"
+[IO.File]::WriteAllText("$env:RUNNER_TEMP\code.ps1", @'
+param($Path)
+$i = New-Object -ComObject WindowsInstaller.Installer
+$d = $i.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $i, @($Path, 0))
+$v = $d.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $d, @('SELECT `Value` FROM `Property` WHERE `Property`=''ProductCode'''))
+[void]$v.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $v, $null)
+$r = $v.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $v, $null)
+$r.GetType().InvokeMember('StringData', 'GetProperty', $null, $r, @(1))
+'@)
+$code = [string](& $shell -NoProfile -ExecutionPolicy Bypass -File "$env:RUNNER_TEMP\code.ps1" "$Kit\service.msi")
 Check ($code -match '^\{[0-9A-F-]{36}\}$') "the product of the package is $code"
 # Its text, pointed at an invented tree and at a folder with the two packages.
 function Measure-Function([string]$Name, [string]$Tree, [bool]$Packages) {
