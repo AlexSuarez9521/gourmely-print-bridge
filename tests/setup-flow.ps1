@@ -15,6 +15,7 @@ class PowerCut : Exception { PowerCut() : base('power') {} }
 
 # ---- the computer -----------------------------------------------------------
 function New-Shop([string]$Kind = 'legacy', [string]$Version = '0.1.9', [bool]$Paired = $true) {
+    $script:AfterCut = $false
     $file = @{ legacy = 'old'; service = 'mid'; absent = '' }[$Kind]
     $script:shop = @{
         # Disk and registry: what a power cut keeps.
@@ -133,7 +134,8 @@ function Get-Before {
     if ($now.Kind -eq 'broken') { $now.Kind = 'absent' }
     [pscustomobject]@{ Kind = $now.Kind; Version = $now.Version; File = $shop.file; Paired = $shop.paired; Running = $shop.desktop }
 }
-function New-SetupState($Version, $Before) { [pscustomobject]@{ Version = $Version; Before = $Before; Phase = ''; Later = $false } }
+function New-SetupState($Version, $Before) { [pscustomobject]@{ Version = $Version; Before = $Before; Phase = ''; Later = $false; Since = '' } }
+function Get-Stamp { 'now' }
 function Save-State($State) { $copy = $State | ConvertTo-Json -Depth 5; Change 'state' { $shop.state = $copy } }
 function Read-State { Light; if ($shop.state) { $shop.state | ConvertFrom-Json } }
 function Save-Previous($Before) { Change 'copy' { $shop.saved = $shop.file; $shop.exeCopy = $shop.file } }
@@ -145,7 +147,9 @@ function Start-Notice($Before) { Change 'notice' { $shop.notice = 'instalando' }
 function Set-Notice($Text) { if (!$shop.dark) { $shop.notice = $Text } }
 function Wait-PrintersQuiet { Light; if ($shop.fault -eq 'quiet') { throw 'Printers are busy.' } }
 function Get-InstallerState { Light; if ($shop.msiexec) { 'busy' } elseif ($shop.inProgress) { 'suspended' } else { 'idle' } }
-function Set-AfterCut { }
+$AfterCut = $false
+function Set-AfterCut { $script:AfterCut = $true }
+function Test-AfterCut { $script:AfterCut }
 function Test-InstallerStuck { Light; $false }
 function Clear-Installer([switch]$Now) { Light; $shop.msiexec = $false }
 function Stop-OldProgram($Before) { Change 'close' { $shop.desktop = $false } }
@@ -154,7 +158,10 @@ function Test-OldReady($Before) { Light; $shop.file -eq $Before.File -and !$shop
 function Test-NewRegistered($State) { Light; 'new' -in $shop.reg }
 function Test-NewInstalled($State) { $now = Get-Edition; $now.Kind -eq 'service' -and $now.Version -eq $State.Version -and 'new' -in $shop.reg }
 function Test-PreviousRegistered($Before) { Light; $Before.File -in $shop.reg }
-function Repair-OldProgram($Before) {
+function Remove-Rollback($State) { Light; if ($shop.inProgress) { Change 'hand-rollback' { $shop.inProgress = $false; $shop.undo = $null } } }
+function Repair-OldProgram($State) {
+    $Before = $State.Before
+    Remove-Rollback $State
     Change 'hand-service' { $shop.svc = $false; $shop.running = $false }
     Change 'hand-file' { $shop.file = $shop.exeCopy }
     Change 'hand-owner' { $shop.acl = 'cashier' }
@@ -188,6 +195,12 @@ function Restart-Shop([int]$Minutes = 1) {
 function Step-Minutes([int]$Minutes) {
     for ($i = 0; $i -lt $Minutes -and $shop.task; $i++) { try { [void](Invoke-Resume) } catch { if ($shop.dark) { return } } }
 }
+# A day later Windows updates some other program. If our interrupted work was
+# left behind, that installer undoes it now, with the shop open.
+function Assert-Tomorrow([string]$Why) {
+    if ($shop.inProgress) { Undo-Package-Windows }
+    [void](Assert-SomebodyPrints "$Why, and tomorrow another program is installed")
+}
 function Assert-SomebodyPrints([string]$Why) {
     Check (!$shop.two) "$Why`: two programs printed"
     $who = Get-Who
@@ -220,7 +233,7 @@ Check ((Invoke-Setup) -eq 'returned' -and (Assert-SomebodyPrints 'earlier servic
 # Every named step fails for ever, forward and on the way back.
 $faults = 'state', 'copy', 'history-copy', 'history', 'task', 'untask', 'notice', 'quiet', 'close', 'old-start', 'old-start-back', 'settle',
     'install-begin', 'install-copy', 'install-owner', 'install-start', 'install-commit',
-    'remove-begin', 'remove-owner', 'remove-commit', 'previous-begin', 'previous-copy', 'previous-commit', 'hand-service', 'hand-registration', 'loose'
+    'remove-begin', 'remove-owner', 'remove-commit', 'previous-begin', 'previous-copy', 'previous-commit', 'hand-rollback', 'hand-service', 'hand-registration', 'loose'
 foreach ($healthy in $true, $false) {
     foreach ($fault in $faults) {
         New-Shop; $shop.healthy = $healthy; $shop.fault = $fault
@@ -266,6 +279,9 @@ foreach ($healthy in $true, $false) { foreach ($settles in $true, $false) { fore
         # And it ends: no task that repeats for ever.
         Step-Minutes 3
         Check (!$shop.task) "cut $at ($where): the task never ends, log=$($shop.log -join ' / ')"
+        $today = $shop.Clone()
+        Assert-Tomorrow "cut $at ($where), healthy=$healthy settles=$settles signedIn=$signedIn"
+        $script:shop = $today
         # What prints is also what Windows has on its list.
         if ($settles) { Check ((Get-Who) -ne 'new' -or 'new' -in $shop.reg) "cut $at ($where): a service that nobody could update" }
         # Running the installer again always works.
@@ -324,6 +340,7 @@ foreach ($settles in $true, $false) {
         Restart-Shop
         $back++
         [void](Assert-SomebodyPrints "go back, cut $at ($($shop.trace[-1])), settles=$settles")
+        Assert-Tomorrow "go back, cut $at ($($shop.trace[-1])), settles=$settles"
     }
 }
 if ($Table) { $rows | Format-Table -AutoSize | Out-String | Write-Host }

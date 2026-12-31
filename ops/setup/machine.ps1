@@ -56,8 +56,10 @@ function Get-KitVersion {
 
 # ---- state that survives a power cut ----------------------------------------
 function New-SetupState([string]$Version, $Before) {
-    [pscustomobject]@{ Version = $Version; Before = $Before; Phase = ''; Later = $false }
+    [pscustomobject]@{ Version = $Version; Before = $Before; Phase = ''; Later = $false; Since = Get-Stamp }
 }
+# When this attempt began, as text that PowerShell does not turn into a date.
+function Get-Stamp { [string][datetime]::UtcNow.Ticks }
 function Write-Whole([string]$Path, [string]$Text) {
     $bytes = [Text.Encoding]::UTF8.GetBytes($Text)
     $file = [IO.File]::Open("$Path.new", 'Create', 'Write', 'None')
@@ -352,6 +354,7 @@ function Clear-Installer([switch]$Now) {
 # when the shop already lost its power; after that the way back is by hand.
 $AfterCut = $false
 function Set-AfterCut { $script:AfterCut = $true }
+function Test-AfterCut { $script:AfterCut }
 function Get-MsiLimit([string]$Operation) {
     if ($Operation -eq 'install') { if ($AfterCut) { 75 } else { 150 } } elseif ($AfterCut) { 45 } else { 90 }
 }
@@ -528,10 +531,28 @@ function Remove-PrintService {
     Remove-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\GourmelyPrint\Installer' -Name ServiceProduct -ErrorAction SilentlyContinue
     for ($i = 0; $i -lt 5 -and (Get-PrintService); $i++) { Start-Sleep -Seconds 1 }
 }
+# An interrupted installation leaves a script that undoes it, and the next
+# installer of ANY program runs it: days later it would bring back the new
+# program over the one that prints. Only the scripts of this attempt.
+function Remove-Rollback($State) {
+    $since = New-Object datetime([long]$State.Since, [DateTimeKind]::Utc)
+    $base = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer'
+    $ours = @(Get-ChildItem -LiteralPath 'C:\Config.Msi' -Filter '*.rbs' -Force -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTimeUtc -ge $since })
+    if (!$ours.Count) { return }
+    if ((Get-InstallerState) -eq 'busy') { Clear-Installer -Now }
+    foreach ($script in $ours) {
+        Remove-Item -LiteralPath $script.FullName -Force
+        if (Test-Path -LiteralPath "$base\Rollback\Scripts") { Remove-ItemProperty -LiteralPath "$base\Rollback\Scripts" -Name $script.FullName -ErrorAction SilentlyContinue }
+    }
+    if (Test-Path -LiteralPath "$base\InProgress") { Remove-Item -LiteralPath "$base\InProgress" -Recurse -Force }
+    Write-SetupLog "interrupted-installation-forgotten $($ours.Count)"
+}
 # Without Windows Installer: remove the service, put the same file back and
 # return the station to its user. Each part is tried even if another fails.
-function Repair-OldProgram($Before) {
+function Repair-OldProgram($State) {
+    $Before = $State.Before
     Write-SetupLog 'by-hand'
+    Try-Step 'hand-rollback' { Remove-Rollback $State }
     Try-Step 'hand-service' { if (Get-PrintService) { Remove-PrintService } }
     Try-Step 'hand-file' {
         if (![IO.File]::Exists($ProgramExe) -or (Get-ProgramHash) -ne $Before.Hash) {

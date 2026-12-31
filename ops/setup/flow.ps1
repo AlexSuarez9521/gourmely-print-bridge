@@ -19,6 +19,9 @@ function Try-Step([string]$Name, [scriptblock]$Action) {
 function Complete-Setup($State) {
     # Only a healthy program gets here. Nothing below can take printing down.
     Try-Step 'state' { Set-Phase $State 'done' }
+    # The power can also go when everything was in place, before Windows closed
+    # its own books. It prints, so nobody may undo it tomorrow.
+    Try-Step 'hand-rollback' { Remove-Rollback $State }
     Try-Step 'old-start' { Remove-OldStart }
     Set-Notice 'listo'
     Try-Step 'task' { Unregister-Resume }
@@ -40,13 +43,17 @@ function Undo-Setup($State) {
     $before = $State.Before
     if ($State.Phase -ne 'returning') { Try-Step 'state' { Set-Phase $State 'returning' } }
     if ($before.Kind -eq 'legacy') {
-        if (!(Test-OldReady $before)) { Try-Step 'package' { Undo-Package $State } }
-        # Windows Installer could not, or not completely: by hand, piece by piece.
-        if (!(Test-OldReady $before)) { Try-Step 'by-hand' { Repair-OldProgram $before } }
+        # After a cut Windows Installer first undoes what it left half done. That
+        # took from 35 seconds to 4 minutes in the lab, with nobody printing. By
+        # hand it is a few seconds, so it is the first choice then.
+        if (!(Test-AfterCut) -and !(Test-OldReady $before)) { Try-Step 'package' { Undo-Package $State } }
+        # Also when Windows Installer could not, or not completely.
+        if (!(Test-OldReady $before)) { Try-Step 'by-hand' { Repair-OldProgram $State } }
         Try-Step 'old-start' { Restore-OldStart }
         # The only step that may stop here, and then the task tries again.
         Restore-OldProgram $before
         # It prints again. Now what can be slow, so that the installer works later.
+        Try-Step 'hand-rollback' { Remove-Rollback $State }
         Try-Step 'registration' { Remove-NewRegistration }
         Try-Step 'check' {
             $now = Get-Edition
@@ -137,6 +144,7 @@ function Invoke-GoBack {
     if (!$state -or $state.Phase -ne 'done' -or $state.Before.Kind -ne 'legacy') { throw 'No hay una versión anterior para volver.' }
     Wait-PrintersQuiet
     $state.Later = $true
+    $state.Since = Get-Stamp
     Set-Phase $state 'returning'
     Register-Resume
     Try-Step 'notice' { Start-Notice $state.Before }
