@@ -91,7 +91,7 @@ run of the commit that is going to be installed.
 
 | | This Mac | Windows lab | Only a real shop |
 |---|---|---|---|
-| A cut at every step, and a second cut during the recovery | simulated, 1526 cuts | 26 real ones, 9 of them going back, and once without Windows Installer (`ops/setup/cuts.ps1`) | pulling the plug |
+| A cut at every step, and a second cut during the recovery | simulated, 1464 cuts | 26 real ones, 9 of them going back, and once without Windows Installer (`ops/setup/cuts.ps1`) | pulling the plug |
 | Every step failing for ever, or once | simulated | | |
 | What Windows Installer does with an interrupted installation | both answers simulated | yes, killing it in the middle | |
 | Over 0.1.9, over the published 0.1.7, clean | | yes | |

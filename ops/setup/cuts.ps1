@@ -19,7 +19,14 @@ $moved = 'HKLM:\SOFTWARE\GourmelyPrint\Migration'
 function Test-Svc { @([ServiceProcess.ServiceController]::GetServices() | Where-Object ServiceName -eq 'GourmelyPrint').Count -gt 0 }
 function Test-SvcRunning { @([ServiceProcess.ServiceController]::GetServices() | Where-Object { $_.ServiceName -eq 'GourmelyPrint' -and $_.Status -eq 'Running' }).Count -gt 0 }
 # The preparation also uses Windows Installer, to read the old package.
-function Test-Working([string]$Now) { (Test-Path $mark) -and (Phase) -eq $Now }
+function Test-Working([string]$Now) { ((Test-Path $mark) -or (Get-Rollback)) -and (Phase) -eq $Now }
+# Did the power go in the middle of Windows Installer's own work? What is on the
+# disk and what is on Windows' list do not match, or its undo script is there.
+function Test-Halfway {
+    if ((Phase) -notin 'installing', 'finishing', 'returning') { return $false }
+    $kinds = @(Kinds); $file = File-Version
+    [bool](Get-Rollback) -or $kinds.Count -ne 1 -or !$file -or ($kinds[0] -like '0.2.*') -ne ($file -like '0.2.*') -or ($file -like '0.2.*') -ne (Test-Svc)
+}
 function File-Version { if ([IO.File]::Exists($exe)) { [Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileVersion } else { '' } }
 function Test-Moved { (Test-Path $moved) -and (Get-Item $moved).GetValue('PreviousPrincipal') }
 
@@ -88,7 +95,8 @@ function Invoke-Cut([string]$Name, [scriptblock]$When, [string]$Extra = '') {
         [Threading.Thread]::Sleep(15)
     }
     Stop-Power
-    $left = "phase=$(Phase) mark=$(Test-Path $mark) file=$(File-Version) service=$(Test-Svc) registered=$(@(Kinds) -join ',')"
+    $halfway = Test-Halfway
+    $left = "phase=$(Phase) halfway=$halfway mark=$(Test-Path $mark) undo=$(@(Get-Rollback).Count) file=$(File-Version) service=$(Test-Svc) registered=$(@(Kinds) -join ',')"
     Say "$(if ($hit) { 'cut' } else { 'MISSED' }) after $($watch.ElapsedMilliseconds) ms: $left"
     Start-Sleep -Seconds 2
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -105,19 +113,24 @@ function Invoke-Cut([string]$Name, [scriptblock]$When, [string]$Extra = '') {
     foreach ($i in 1..100) { if (!(Get-ScheduledTask -TaskName 'GourmelyPrint Setup' -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Seconds 4 }
     $ended = !(Get-ScheduledTask -TaskName 'GourmelyPrint Setup' -ErrorAction SilentlyContinue)
     $last = Get-Who
+    $ticket = if ($last) { Test-Ticket } else { '' }
+    # What prints is also what Windows has on its list, or it could never be updated.
+    $listed = @(Kinds).Count -eq 1 -and ($last -eq 'new') -eq (@(Kinds)[0] -like '0.2.*')
     # A state that nobody saw is a cut after the end: it still has to print.
-    $ok = $ended -and !$two -and $last -in 'old', 'new' -and $first -le 60 -and $who
+    $ok = $ended -and !$two -and $last -in 'old', 'new' -and $first -le 60 -and $who -and $ticket -eq 'one ticket'
+    if (!$listed) { Say "note: Windows lists [$(@(Kinds) -join ', ')] and «$last» prints" }
     if (!$ok) { Show-Log }
-    $row = [pscustomobject]@{ Cut = "$Name$(if (!$hit) { ' (not seen)' })"; Left = $left; Prints = $last; After = "$first s"; Ended = "$ended $(Phase)"; Ok = $ok }
+    $row = [pscustomobject]@{ Cut = "$Name$(if (!$hit) { ' (not seen)' })"; Left = $left; Prints = "$last, $ticket"; After = "$first s"; Ended = "$ended $(Phase)"; Ok = $ok }
     $table.Add($row)
-    Say "who prints: «$last», first seen after $first s, two at once=$two, ended=$ended, ok=$ok"
+    Say "who prints: «$last», first seen after $first s, two at once=$two, ended=$ended, $ticket, ok=$ok"
 }
 function Invoke-Again([string]$Name) {
     if ((Get-Who) -eq 'old') { Set-Quiet }
     $p = Start-Setup; $null = $p.Handle
-    if (!$p.WaitForExit(600000)) { Show-Log; throw 'The second run did not finish' }
+    if (!$p.WaitForExit(600000)) { throw 'The second run did not finish' }
     foreach ($i in 1..20) { $who = Get-Who; if ($who) { break }; Start-Sleep -Seconds 1 }
-    $ok = $p.ExitCode -eq 0 -and $who -eq 'new'
+    $ticket = Test-Ticket
+    $ok = $p.ExitCode -eq 0 -and $who -eq 'new' -and $ticket -eq 'one ticket' -and @(Kinds).Count -eq 1
     if (!$ok) { Show-Log }
     $table.Add([pscustomobject]@{ Cut = "$Name, then again"; Left = ''; Prints = $who; After = ''; Ended = "exit $($p.ExitCode)"; Ok = $ok })
     Say "second run: exit $($p.ExitCode), prints «$who», ok=$ok"
@@ -144,7 +157,7 @@ foreach ($name in $forward.Keys) {
     Row $name {
         New-Shop $Legacy -Unpaired
         Invoke-Cut $name $forward[$name]
-        if ($table[-1].Left -like '*mark=True*' -or $name -eq 'prepared') { Invoke-Again $name }
+        if ($table[-1].Left -like '*halfway=True*' -or $name -eq 'prepared') { Invoke-Again $name }
     }
 }
 foreach ($name in $back.Keys) {
@@ -169,19 +182,20 @@ Row 'no Windows Installer' {
     Set-Quiet
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $p = Start-Setup '-GoBack' $root; $null = $p.Handle
-    if (!$p.WaitForExit(600000)) { Show-Log; throw 'By hand did not finish' }
+    if (!$p.WaitForExit(600000)) { throw 'By hand did not finish' }
     foreach ($i in 1..60) { $who = Get-Who; if ($who) { break }; Start-Sleep -Seconds 1 }
     $byHand = [bool](Select-String -Path "$root\setup.log" -Pattern 'by-hand' -Quiet)
     $same = (Get-FileHash $exe).Hash -eq $before.exe -and (Get-FileHash $config).Hash -eq $before.config -and !(Test-Svc)
     $entry = Test-RunEntry
-    Show-Log
-    $table.Add([pscustomobject]@{ Cut = 'no Windows Installer'; Left = "by hand=$byHand same=$same entry=$entry"; Prints = $who; After = "$([int]$clock.Elapsed.TotalSeconds) s"
-        Ended = "exit $($p.ExitCode)"; Ok = ($who -eq 'old' -and $byHand -and $same -and $entry -and $p.ExitCode -eq 0) })
+    $ticket = Test-Ticket
+    if ($who -ne 'old' -or $ticket -ne 'one ticket' -or !$byHand -or !$same -or !$entry) { Show-Log }
+    $table.Add([pscustomobject]@{ Cut = 'no Windows Installer'; Left = "by hand=$byHand same=$same entry=$entry"; Prints = "$who, $ticket"; After = "$([int]$clock.Elapsed.TotalSeconds) s"
+        Ended = "exit $($p.ExitCode)"; Ok = ($who -eq 'old' -and $ticket -eq 'one ticket' -and $byHand -and $same -and $entry -and $p.ExitCode -eq 0) })
     Remove-ItemProperty -Path $policy -Name DisableMSI
     Invoke-Again 'no Windows Installer'
 }
 $table | Format-Table Cut, Prints, After, Ended, Ok, Left -AutoSize | Out-String -Width 300 | Write-Host
-$marked = @($table | Where-Object { $_.Left -like '*mark=True*' }).Count
+$marked = @($table | Where-Object { $_.Left -like '*halfway=True*' }).Count
 Say "$($table.Count) rows; $marked cuts left Windows Installer interrupted"
 if ($table | Where-Object { !$_.Ok }) { throw 'At least one cut did not end with one program printing within a minute' }
 if (!$table.Count) { throw 'Nothing ran' }

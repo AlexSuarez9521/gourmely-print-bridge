@@ -230,8 +230,11 @@ test('Windows starts the service again after every failure, also one that the se
 test('the pairing code never travels in a command line, and only an administrator reaches the service', () => {
   const connect = readContract('src-tauri/src/service_connect.rs').split('#[cfg(test)]')[0];
   assert.match(connect, /O:\{service\}D:P\(A;;GA;;;SY\)\(A;;GA;;;BA\)\(A;;GA;;;\{service\}\)/);
-  assert.match(connect, /first_pipe_instance\(true\)[\s\S]+reject_remote_clients\(true\)/);
-  assert.match(connect, /if owner\(&pipe\)\? != service_sid\(\)\?/);
+  assert.match(connect, /first_pipe_instance\(first\)[\s\S]+reject_remote_clients\(true\)[\s\S]+create\(name, owner, true\)\?/);
+  assert.match(connect, /ask_on\(PIPE, &service_sid\(\)\?, request\)[\s\S]+if owner\(&pipe\)\? != expected/);
+  // One pipe per caller: a used one cuts off everybody after the first.
+  assert.doesNotMatch(connect, /\.disconnect\(\)/);
+  assert.match(readContract('src-tauri/src/service_connect.rs'), /async fn every_caller_is_answered_and_not_only_the_first/);
   for (const line of connect.match(/tracing::\w+!\([^;]*;/g)) assert.doesNotMatch(line, /code|token|reply|request\b.*%/);
   assert.match(readContract('src-tauri/src/service_window.rs'), /w!\("runas"\),\s+program\.as_ptr\(\),\s+w!\("--connect"\)/);
 });

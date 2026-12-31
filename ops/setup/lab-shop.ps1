@@ -14,8 +14,49 @@ if (!(Test-Path $run)) { [void](New-Item -Path $run -Force) }
 if ((Test-Path $root) -or (Test-Path $data) -or (Test-Path $exe)) { throw 'Fresh runner required' }
 
 function Say($text) { Write-Host "[$([datetime]::Now.ToString('HH:mm:ss'))] $text" }
-function Check($ok, $text) { if (!$ok) { Show-Log; throw "FAILED: $text" }; Say "ok: $text" }
-function Show-Log { if (Test-Path "$root\setup.log") { Get-Content "$root\setup.log" | Write-Host } }
+function Check($ok, $text) { if (!$ok) { throw "FAILED: $text" }; Say "ok: $text" }
+# Everything that is needed to understand a failure without another round.
+function Show-File([string]$Path, [int]$Last = 60) {
+    if (![IO.File]::Exists($Path)) { Write-Host "  ($Path does not exist)"; return }
+    $file = [IO.File]::Open($Path, 'Open', 'Read', [IO.FileShare]'ReadWrite, Delete')
+    try { $text = [IO.StreamReader]::new($file).ReadToEnd() } finally { $file.Dispose() }
+    # Invented credentials, and still never in a public log.
+    foreach ($secret in $secrets) { $text = $text.Replace($secret, '***') }
+    Write-Host "  --- $Path"
+    $text.TrimEnd().Split("`n") | Select-Object -Last $Last | ForEach-Object { Write-Host "  $($_.TrimEnd())" }
+}
+$secrets = [Collections.Generic.List[string]]::new()
+function Show-Log {
+    $parts = [ordered]@{
+        service = { sc.exe queryex GourmelyPrint; sc.exe qc GourmelyPrint }
+        processes = { Get-CimInstance Win32_Process | Where-Object Name -in 'print-bridge.exe', 'engine-a.exe', 'engine-b.exe', 'msiexec.exe', 'powershell.exe' | ForEach-Object { "$($_.ProcessId) parent=$($_.ParentProcessId) session=$($_.SessionId) $($_.CommandLine)" } }
+        'port 8181' = { Get-NetTCPConnection -LocalPort 8181 -ErrorAction SilentlyContinue | ForEach-Object { "$($_.State) owner=$($_.OwningProcess)" } }
+        'connection pipe' = { [IO.Directory]::GetFiles('\\.\pipe\') -like '*GourmelyPrint*' }
+        'pipe answers' = { foreach ($i in 1, 2) { try { "$i $(Ask '{"op":"status"}' 2000 | ConvertTo-Json -Compress)" } catch { "$i $($_.Exception.Message)" } } }
+        registered = { Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall' | Where-Object { $_.GetValue('DisplayName') -eq 'GourmelyPrint Bridge' } | ForEach-Object { "$($_.PSChildName) $($_.GetValue('DisplayVersion'))" } }
+        marks = { reg.exe query 'HKLM\SOFTWARE\GourmelyPrint' /s }
+        'Windows Installer' = { "mark=$(Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\InProgress') rollback=$(@(Get-Rollback).Count)"; reg.exe query 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\Rollback' /s 2>$null }
+        file = { if ([IO.File]::Exists($exe)) { "$([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileVersion) $((Get-FileHash $exe).Hash.Substring(0, 8))" } else { 'no program' } }
+        station = { (Get-Acl $data -ErrorAction SilentlyContinue).Sddl; (Get-Acl $config -ErrorAction SilentlyContinue).Sddl }
+        'logon entry' = { Test-RunEntry }
+        tasks = { Get-ScheduledTask | Where-Object TaskName -like 'GourmelyPrint*' | ForEach-Object { "$($_.TaskName) $($_.State) last=$((Get-ScheduledTaskInfo $_).LastTaskResult)" } }
+        printers = { Get-Printer | ForEach-Object { "$($_.Name) $($_.PrinterStatus) jobs=$($_.JobCount)" } }
+        events = { Get-WinEvent -FilterHashtable @{ LogName = 'System', 'Application'; StartTime = (Get-Date).AddMinutes(-6) } -ErrorAction SilentlyContinue |
+            Where-Object { $_.ProviderName -in 'Service Control Manager', 'MsiInstaller', 'Application Error', 'GourmelyPrint' } | Select-Object -First 25 | ForEach-Object { "$($_.TimeCreated.ToString('HH:mm:ss')) $($_.ProviderName) $($_.Id) $(($_.Message -split "`n")[0])" } }
+    }
+    Write-Host '######## state of the computer'
+    foreach ($name in $parts.Keys) {
+        Write-Host "  [$name]"
+        try { & $parts[$name] | ForEach-Object { Write-Host "    $_" } } catch { Write-Host "    ? $($_.Exception.Message)" }
+    }
+    foreach ($path in "$root\setup.log", "$data\supervisor.log", "$data\engine.log") { try { Show-File $path } catch { Write-Host "  ? $path $($_.Exception.Message)" } }
+    foreach ($log in Get-ChildItem "$root\*.msi.log" -ErrorAction SilentlyContinue) {
+        Write-Host "  --- $($log.Name): actions that did not end well"
+        Select-String -Path $log.FullName -Pattern 'Return value 3|returned actual error|error code|Error \d{4}|suspended' | Select-Object -Last 15 | ForEach-Object { Write-Host "  $($_.Line.Trim())" }
+    }
+    Write-Host '######## end of the state'
+}
+function Get-Rollback { try { [IO.Directory]::GetFiles('C:\Config.Msi', '*.rbs') } catch { } }
 function Kinds { @(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall' | Where-Object { $_.GetValue('DisplayName') -eq 'GourmelyPrint Bridge' } | ForEach-Object { $_.GetValue('DisplayVersion') }) }
 function Service { Get-CimInstance Win32_Service -Filter "Name='GourmelyPrint'" }
 function Programs { @(Get-CimInstance Win32_Process -Filter "Name='print-bridge.exe'") }
@@ -48,8 +89,8 @@ function Invoke-SetupHere([int]$Expected, [string]$Extra = '', [string]$From = $
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $p = Start-Setup $Extra $From
     $null = $p.Handle
-    if (!$p.WaitForExit(720000)) { Show-Log; throw 'The installer did not finish' }
-    if ($p.ExitCode -ne $Expected) { Show-Log; throw "FAILED: exit $($p.ExitCode), expected $Expected" }
+    if (!$p.WaitForExit(720000)) { throw 'The installer did not finish' }
+    if ($p.ExitCode -ne $Expected) { throw "FAILED: exit $($p.ExitCode), expected $Expected" }
     Say "installer finished with $Expected in $([int]$timer.Elapsed.TotalSeconds) s"
 }
 function Ask([string]$Line, [int]$Wait = 10000) {
@@ -99,6 +140,7 @@ function New-Shop([string]$Package, [switch]$Unpaired) {
         stationToken = [guid]::NewGuid().ToString('N'); localSecret = [guid]::NewGuid().ToString('N')
         stationId = [guid]::NewGuid().ToString(); tenantId = [guid]::NewGuid().ToString(); branchId = [guid]::NewGuid().ToString()
     }
+    foreach ($name in 'stationToken', 'localSecret') { $secrets.Add($station[$name]) }
     if ($Unpaired) { foreach ($name in 'stationToken', 'stationId', 'tenantId', 'branchId', 'label') { $station.Remove($name) } }
     $station | ConvertTo-Json | Set-Content $config -Encoding utf8NoBOM
     $acl = [Security.AccessControl.FileSecurity]::new()
@@ -130,6 +172,10 @@ function Assert-New([string]$Name) {
     Check (!(Test-RunEntry)) "$Name`: no old logon entry"
     Check (!@(Tasks).Count) "$Name`: no task left [$(@(Tasks) -join ', ')]"
     Check ((Phase) -eq 'done') "$Name`: finished [$(Phase)]"
+    $ticket = Test-Ticket
+    Check ((Get-Who) -eq 'new' -and $ticket -eq 'one ticket') "$Name`: it prints [$(Get-Who), $ticket]"
+    # The installer was the first caller; the person's window comes later.
+    foreach ($turn in 1..3) { Check ((Ask '{"op":"status"}').ok) "$Name`: the connection window is answered, turn $turn" }
 }
 function Assert-Old([string]$Name) {
     $kinds = @(Kinds); $tasks = @(Tasks)
@@ -141,17 +187,45 @@ function Assert-Old([string]$Name) {
     Check ($tasks.Count -eq 1 -and $tasks[0] -eq 'GourmelyPrint Bridge') "$Name`: its own task and no other [$($tasks -join ', ')]"
     if ((Test-Path "$root\setup.log") -and (Select-String -Path "$root\setup.log" -Pattern 'previous-waits-for-sign-in' -Quiet)) { Say "$Name`: no desktop session; opening was left for the next sign-in" }
     else { Check (@(Programs).Count -eq 1 -and @(UserPrograms).Count -eq 1) "$Name`: opened again for the same user [$(@(Programs).Count), $(@(UserPrograms).Count)]" }
+    $ticket = Test-Ticket
+    Check ((Get-Who) -eq 'old' -and $ticket -eq 'one ticket') "$Name`: it prints [$(Get-Who), $ticket]"
 }
 
-# Who prints? Asked from outside, without the installer's own functions.
+# Who prints? The one that has the local port, by its own command line. Not by
+# the connection window: a fault there once hid a program that was printing.
 function Get-Who {
-    $who = @()
-    $old = @(UserPrograms | Where-Object { [Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileVersion -like '0.1.*' })
-    if ($old.Count -eq 1 -and (Get-NetTCPConnection -State Listen -LocalPort 8181 -ErrorAction SilentlyContinue).OwningProcess -contains $old[0].ProcessId) { $who += 'old' }
-    if ($old.Count -gt 1) { $who += 'old', 'old' }
-    if (Service) { try { if ((Ask '{"op":"status"}' 1500).ok) { $who += 'new' } } catch { } }
-    $who -join '+'
+    $who = foreach ($row in @(Get-NetTCPConnection -State Listen -LocalPort 8181 -ErrorAction SilentlyContinue)) {
+        $owner = Get-CimInstance Win32_Process -Filter "ProcessId=$($row.OwningProcess)"
+        if ($owner) { if ($owner.CommandLine -match '--engine\b') { 'new' } else { 'old' } }
+    }
+    $second = @(UserPrograms).Count - [int](@($who) -contains 'old')
+    if (@($who) -contains 'old' -and $second -gt 0) { $who = @($who) + 'old' }
+    @($who) -join '+'
 }
+# And the proof: one ticket handed to Windows, once. The queue is paused, so
+# nothing leaves the computer.
+. "$PSScriptRoot/../trial/channel.ps1"
+function New-Queue {
+    if (Get-Printer -Name CAJA -ErrorAction SilentlyContinue) { return }
+    $driver = 'Generic / Text Only'
+    if (!(Get-PrinterDriver -Name $driver -ErrorAction SilentlyContinue)) { Add-PrinterDriver -Name $driver }
+    Add-Printer -Name CAJA -DriverName $driver -PortName 'FILE:'
+    $target = Get-CimInstance Win32_Printer -Filter "Name='CAJA'"
+    if ((Invoke-CimMethod -InputObject $target -MethodName Pause).ReturnValue -ne 0) { throw 'The queue is not paused' }
+}
+function Test-Ticket {
+    $jobs = @(Get-PrintJob -PrinterName CAJA).Count
+    try {
+        Initialize-TrialChannel
+        $wire = New-TrialTransport
+        try { $said = $wire.Exchange('/print', 1, [guid]::NewGuid()) } finally { $wire.Dispose() }
+    } catch { return "no ticket: $($_.Exception.Message)" }
+    $new = @(Get-PrintJob -PrinterName CAJA).Count - $jobs
+    Get-PrintJob -PrinterName CAJA | Remove-PrintJob
+    Set-Quiet
+    if ($said -eq $true -and $new -eq 1) { 'one ticket' } else { "answer=$said tickets=$new" }
+}
+New-Queue
 # The cashier's desktop, so that «is she signed in?» has a real answer.
 if (!(Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer; Start-Sleep -Seconds 5 }
 Say "desktop session: explorer=$(@(Get-Process explorer -ErrorAction SilentlyContinue).Count) session=$((Get-Process -Id $PID).SessionId)"

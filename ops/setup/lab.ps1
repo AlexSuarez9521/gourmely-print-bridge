@@ -126,7 +126,7 @@ Case '4. The new program installs but never connects' {
     $null = $p.Handle
     foreach ($i in 1..600) { if ((Phase) -in 'installing', 'checking') { break }; Start-Sleep -Milliseconds 500 }
     Start-Hub
-    if (!$p.WaitForExit(900000)) { Show-Log; throw 'The return did not finish' }
+    if (!$p.WaitForExit(900000)) { throw 'The return did not finish' }
     Check ($p.ExitCode -eq 10) "it goes back by itself ($($p.ExitCode))"
     Assert-Old 'by itself'
     Stop-Hub
