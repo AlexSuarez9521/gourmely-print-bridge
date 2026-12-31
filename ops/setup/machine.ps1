@@ -12,7 +12,7 @@ Add-Type ConvertFrom-Json ConvertTo-Json Copy-Item Export-ScheduledTask ForEach-
 Get-FileHash Get-Item Get-ItemProperty Get-NetTCPConnection Get-Printer Get-Process Get-PSDrive Get-ScheduledTask Get-Variable
 Invoke-CimMethod Join-Path New-CimInstance New-Item New-Object New-ScheduledTaskAction New-ScheduledTaskPrincipal New-ScheduledTaskSettingsSet
 New-ScheduledTaskTrigger New-TimeSpan Out-Null Register-ScheduledTask Remove-Item Remove-ItemProperty Set-Acl Set-ItemProperty
-Select-Object Set-StrictMode Split-Path Start-Process Start-ScheduledTask Start-Service Start-Sleep Stop-Process Test-Path
+Set-StrictMode Split-Path Start-Process Start-ScheduledTask Start-Service Start-Sleep Stop-Process Test-Path
 Unregister-ScheduledTask Where-Object Write-Host
 C:\Windows\System32\curl.exe C:\Windows\System32\msiexec.exe C:\Windows\System32\reg.exe C:\Windows\System32\sc.exe
 '@ -split '\s+' | Where-Object { $_ }
