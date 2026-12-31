@@ -1,203 +1,112 @@
-name: Release
+name: Sign a proved candidate
 
-# Triggered by pushing a tag like `v0.1.0`, or manually via the
-# workflow dispatch. Builds + signs the Windows MSI and publishes a
-# GitHub Release with a STABLE-named installer asset.
+# This workflow used to build the desktop MSI on every `v*` tag and publish it
+# with latest.json. Since 0.2.0 that would offer every installed 0.1.x a program
+# that does not print: on Windows the desktop no longer opens a printer, only
+# the service does. So there is no tag trigger and nothing is published here.
 #
-# Customers never see this repo. The GourmelyHub dashboard "Descargar"
-# button points at:
-#   https://github.com/<repo>/releases/latest/download/GourmelyPrint-Bridge-setup.msi
-# which is a direct single-file download (302 → the .msi). The browser
-# downloads one file; the customer double-clicks it. No repo, no GitHub
-# page, no navigation.
-#
-# The Tauri auto-updater reads latest.json from the same stable URL.
+# It takes the files that the Windows lab already installed, printed with and
+# removed, signs those same bytes and leaves them as an artifact of this run.
+# tests/release-guard.test.mjs fails if somebody wires a publication back.
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
-      tag:
-        description: "Tag to release (e.g. v0.1.0). Required when running manually."
+      run_id:
+        description: "Green run of «Windows service MSI rehearsal» to sign"
+        required: true
+        type: string
+      commit:
+        description: "Full commit of that run (40 characters)"
         required: true
         type: string
 
 permissions:
-  contents: write
+  contents: read
+  actions: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: sign-candidate
   cancel-in-progress: false
 
-env:
-  NODE_VERSION: "24"
-  RUST_TOOLCHAIN: "stable"
-  # Stable, version-less installer name so the dashboard download button
-  # and the updater manifest can use a permanent /releases/latest/ URL.
-  INSTALLER_NAME: "GourmelyPrint-Bridge-setup.msi"
-
 jobs:
-  build:
-    name: Build + sign Windows MSI
-    runs-on: windows-latest
-    timeout-minutes: 45
-
+  # Everything a person needs to decide, before the key is within reach.
+  inspect:
+    name: What would be signed
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
+      - name: Only a green lab run of that exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.run_id }}
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN" =~ ^[0-9]+$ && "$COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" > run.json
+          jq -e --arg c "$COMMIT" '.path == ".github/workflows/service-msi.yml" and .conclusion == "success"
+            and .head_sha == $c and .head_repository.full_name == .repository.full_name' run.json
+      - uses: actions/download-artifact@v5
         with:
-          ref: ${{ inputs.tag || github.ref }}
-
-      - name: Setup Node
-        uses: actions/setup-node@v5
+          name: definitive-candidate
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Verify the contents and show them
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          set -euo pipefail
+          test "$(cat candidate/COMMIT)" = "$COMMIT"
+          (cd candidate/GourmelyPrint && sha256sum --check --strict SHA256SUMS)
+          { echo "Commit \`$COMMIT\`, version $(cat candidate/GourmelyPrint/version.txt)"; echo '```'
+            (cd candidate && sha256sum GourmelyPrint/service.msi service-x86_64.exe); echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
         with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: "npm"
+          name: to-sign
+          if-no-files-found: error
+          retention-days: 1
+          path: candidate
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+  sign:
+    needs: inspect
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Waits for a person. The key exists only inside this environment.
+    environment: release
+    steps:
+      - uses: actions/checkout@v6
         with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-
-      - name: Cache cargo registry + git
-        uses: actions/cache@v4
+          persist-credentials: false
+      - uses: actions/setup-node@v5
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: ${{ runner.os }}-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
-
-      - name: Cache cargo target
-        uses: actions/cache@v4
+          node-version: "24"
+          package-manager-cache: false
+      # The signing tool only, from the lock file and without install scripts.
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@v5
         with:
-          path: src-tauri/target
-          key: ${{ runner.os }}-cargo-target-${{ hashFiles('src-tauri/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-target-
-
-      - name: Install frontend dependencies
-        run: npm ci
-
-      - name: Build frontend
-        run: npm run build
-
-      # `createUpdaterArtifacts: true` in tauri.conf.json makes the build
-      # emit `<app>_<version>_x64_en-US.msi` AND a detached updater
-      # signature `<...>.msi.sig`, signed with TAURI_SIGNING_PRIVATE_KEY.
-      # If WINDOWS_CODE_SIGN_PFX_BASE64 is set (Fase 6), the MSI is also
-      # Authenticode-signed to remove the SmartScreen prompt.
-      - name: Build + sign Tauri MSI
+          name: to-sign
+          path: candidate
+      - name: Sign the tested bytes
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npx tauri build --bundles msi
-
-      - name: List bundle output
-        run: dir src-tauri\target\release\bundle\msi
-        shell: cmd
-
-      - name: Upload MSI + signature artifacts
-        uses: actions/upload-artifact@v4
+        run: |
+          set -euo pipefail
+          for file in candidate/service-x86_64.exe candidate/GourmelyPrint/service.msi candidate/GourmelyPrint/SHA256SUMS; do
+            npx tauri signer sign "$file" > /dev/null
+          done
+      - name: Check them with the key that is inside the program
+        run: |
+          for file in candidate/service-x86_64.exe candidate/GourmelyPrint/service.msi candidate/GourmelyPrint/SHA256SUMS; do
+            node ops/feed/verify.mjs "$file"
+          done
+          (cd candidate/GourmelyPrint && sha256sum --check --strict SHA256SUMS)
+      - uses: actions/upload-artifact@v7
         with:
-          name: gourmelyprint-bridge-msi
-          path: |
-            src-tauri/target/release/bundle/msi/*.msi
-            src-tauri/target/release/bundle/msi/*.msi.sig
-          retention-days: 30
+          name: definitive-signed
           if-no-files-found: error
-
-  publish:
-    name: Publish GitHub Release
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ inputs.tag || github.ref }}
-
-      - name: Download MSI artifacts
-        uses: actions/download-artifact@v5
-        with:
-          name: gourmelyprint-bridge-msi
-          path: ./assets
-
-      - name: Resolve tag + version, rename installer to stable name
-        id: meta
-        run: |
-          set -euo pipefail
-          if [ -n "${{ inputs.tag }}" ]; then
-            TAG="${{ inputs.tag }}"
-          else
-            TAG="${GITHUB_REF#refs/tags/}"
-          fi
-          # tauri.conf.json version is the source of truth for the manifest.
-          VERSION=$(python3 -c "import json; print(json.load(open('src-tauri/tauri.conf.json'))['version'])")
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-
-          SRC_MSI=$(ls assets/*.msi | head -1)
-          SIG=$(ls assets/*.msi.sig | head -1)
-
-          # Copy the built MSI to a stable, version-less name so the
-          # dashboard button + updater can use a permanent URL:
-          #   /releases/latest/download/GourmelyPrint-Bridge-setup.msi
-          # Renaming does not alter the bytes, so the .sig stays valid.
-          cp "$SRC_MSI" "assets/${{ env.INSTALLER_NAME }}"
-          echo "sig_path=$SIG" >> "$GITHUB_OUTPUT"
-
-      - name: Build updater manifest (latest.json)
-        run: |
-          set -euo pipefail
-          VERSION="${{ steps.meta.outputs.version }}"
-          SIG_CONTENT=$(cat "${{ steps.meta.outputs.sig_path }}")
-          # The updater downloads the stable installer from the latest
-          # release. Permanent URL — always resolves to the newest MSI.
-          DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/latest/download/${{ env.INSTALLER_NAME }}"
-          # pub_date must be RFC3339. Use the tag's commit date so the
-          # manifest is reproducible (no Date.now in this repo's tooling).
-          PUB_DATE=$(git log -1 --format=%cI)
-
-          python3 - "$VERSION" "$SIG_CONTENT" "$DOWNLOAD_URL" "$PUB_DATE" <<'PY'
-          import json, sys
-          version, sig, url, pub_date = sys.argv[1:5]
-          manifest = {
-              "version": version,
-              "notes": "See the GitHub release notes for this version.",
-              "pub_date": pub_date,
-              "platforms": {
-                  "windows-x86_64": {"signature": sig, "url": url},
-              },
-          }
-          with open("latest.json", "w") as f:
-              json.dump(manifest, f, indent=2)
-          PY
-          echo "Built latest.json:"
-          cat latest.json
-
-      - name: Create or update GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          name: ${{ steps.meta.outputs.tag }}
-          generate_release_notes: true
-          fail_on_unmatched_files: true
-          files: |
-            assets/${{ env.INSTALLER_NAME }}
-            assets/*.msi.sig
-            latest.json
-          body: |
-            GourmelyPrint Bridge — local print service for GourmelyHub POS.
-
-            ## Install
-            Download from the GourmelyHub dashboard (Configuración → Impresión → Instalar GourmelyPrint Bridge). It downloads a single `${{ env.INSTALLER_NAME }}` — double-click to install.
-
-            ## Auto-update
-            Installed bridges check `latest.json` on boot and offer a one-click update — no reinstall needed.
+          retention-days: 90
+          path: candidate

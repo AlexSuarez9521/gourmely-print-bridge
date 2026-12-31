@@ -1,0 +1,192 @@
+name: Update the shops
+
+# The only way anything reaches an installed 0.2.x. It writes the prerelease
+# `service-feed` and never the latest release, which 0.1.x still reads.
+#
+#   offer   an approved person offers a signed engine to a list of stations
+#   stop    nobody installs anything more; every shop keeps printing
+#   daily   puts this week's already signed offer in place (no key, no approval)
+#   a new certificate merged into main: builds and offers it, one approval
+#
+# If GitHub is down, or this never runs again, the shops keep printing with the
+# version that they have.
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "offer or stop"
+        required: true
+        type: choice
+        options: [offer, stop]
+      run_id:
+        description: "offer: run of «Sign a proved candidate» with the engine"
+        required: false
+        type: string
+      stations:
+        description: "offer: station identifiers, separated by spaces (empty: the list of the environment)"
+        required: false
+        type: string
+      weeks:
+        description: "offer: weeks that the stage stays open"
+        required: false
+        default: "2"
+        type: choice
+        options: ["1", "2", "3", "4"]
+  push:
+    branches: [main]
+    paths: ["src-tauri/certs/fullchain.pem"]
+  schedule:
+    - cron: "20 6 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: service-feed
+  cancel-in-progress: false
+
+jobs:
+  # A certificate lives inside the engine, so a new one is a new engine.
+  build:
+    if: github.event_name == 'push'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: npm run test:certificate
+      - run: npm run build
+      - run: cargo test --release --locked --manifest-path src-tauri/Cargo.toml --lib
+      - run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin print-bridge --features tauri/custom-protocol
+      - shell: pwsh
+        run: |
+          New-Item -ItemType Directory engine | Out-Null
+          Copy-Item src-tauri/target/release/print-bridge.exe engine/service-x86_64.exe
+          (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version | Set-Content engine/version.txt -NoNewline
+      - uses: actions/upload-artifact@v7
+        with:
+          name: engine
+          if-no-files-found: error
+          retention-days: 7
+          path: engine
+
+  sign:
+    needs: build
+    if: ${{ !cancelled() && !failure() && github.ref == 'refs/heads/main' && github.event_name != 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - name: What the shops see now
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir feed
+          # Only a release that does not exist may start again from zero.
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/service-feed" > /dev/null 2> error.txt; then
+            gh release download service-feed --repo "$GITHUB_REPOSITORY" --dir feed
+          else
+            grep -q 'HTTP 404' error.txt
+          fi
+      - if: github.event_name == 'push'
+        uses: actions/download-artifact@v5
+        with:
+          name: engine
+          path: engine
+      - if: inputs.action == 'offer'
+        uses: actions/download-artifact@v5
+        with:
+          name: definitive-signed
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: engine
+      - name: Sign
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          STATIONS: ${{ inputs.stations || vars.FEED_STATIONS }}
+          ACTION: ${{ inputs.action || 'offer' }}
+          WEEKS: ${{ inputs.weeks || '4' }}
+        run: |
+          set -euo pipefail
+          if [ "$ACTION" = stop ]; then
+            node ops/feed/offer.mjs stop feed
+          else
+            if [ -f engine/GourmelyPrint/version.txt ]; then cp engine/GourmelyPrint/version.txt engine/version.txt; fi
+            npx tauri signer sign engine/service-x86_64.exe > /dev/null
+            node ops/feed/offer.mjs offer feed engine/service-x86_64.exe "$(cat engine/version.txt)" "$WEEKS"
+          fi
+          for file in feed/next-*.json; do npx tauri signer sign "$file" > /dev/null; done
+      - run: node ops/feed/offer.mjs rotate feed && node ops/feed/offer.mjs check feed
+      - uses: actions/upload-artifact@v7
+        with:
+          name: feed
+          if-no-files-found: error
+          retention-days: 90
+          path: feed
+
+  publish:
+    needs: sign
+    if: ${{ !cancelled() && (needs.sign.result == 'success' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - if: github.event_name != 'schedule'
+        uses: actions/download-artifact@v5
+        with:
+          name: feed
+          path: feed
+      - name: Put the current offer in place
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            mkdir feed
+            gh release download service-feed --repo "$GITHUB_REPOSITORY" --dir feed || { echo 'No stage is open.'; exit 0; }
+            before=$(sha256sum feed/service.json)
+            node ops/feed/offer.mjs rotate feed
+            if [ "$before" = "$(sha256sum feed/service.json)" ]; then exit 0; fi
+          fi
+          node ops/feed/offer.mjs check feed
+          # A prerelease can never be «latest», which is what 0.1.x reads.
+          gh release view service-feed --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 ||
+            gh release create service-feed --repo "$GITHUB_REPOSITORY" --prerelease --latest=false \
+              --title 'Updates for installed shops' --notes 'Read by the installed service. Not a download.'
+          # Remove what is no longer waiting, then the engine, then its offer.
+          for old in $(gh release view service-feed --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name | select(startswith("next-"))'); do
+            [ -f "feed/$old" ] || gh release delete-asset service-feed "$old" --repo "$GITHUB_REPOSITORY" --yes
+          done
+          cd feed
+          for file in service-x86_64.exe next-*.json next-*.sig service.json.sig service.json; do
+            if [ -f "$file" ]; then gh release upload service-feed "$file" --repo "$GITHUB_REPOSITORY" --clobber; fi
+          done
