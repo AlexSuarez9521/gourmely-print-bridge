@@ -515,6 +515,15 @@ pub(crate) fn station_for_update() -> Option<String> {
         .station_id
 }
 
+// Never repair or create anything for a log. Without a private folder that
+// already belongs to the service there is no log.
+#[cfg(all(windows, not(debug_assertions)))]
+pub(crate) fn log_dir() -> Option<std::path::PathBuf> {
+    let dir = machine_dir().ok()?;
+    let owner = super::managed_user_sid(&dir).ok()??;
+    (super::exists_or_error(&dir).ok()? && owner == service_sid().ok()?).then_some(dir)
+}
+
 #[cfg(all(windows, not(debug_assertions)))]
 pub(crate) fn update_dir() -> io::Result<(std::path::PathBuf, std::fs::File)> {
     use winreg::{

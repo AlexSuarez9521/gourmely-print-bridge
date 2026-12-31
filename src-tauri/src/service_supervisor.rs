@@ -61,7 +61,7 @@ impl Installation {
             .map_err(|_| io::Error::other("update lock failed"))
     }
 
-    fn launch(&self, image: Option<&Image>) -> io::Result<Worker> {
+    fn launch(&self, image: Option<&Image>, limit: Duration) -> io::Result<Worker> {
         match image {
             None => start_base(),
             Some(image) => {
@@ -69,20 +69,9 @@ impl Installation {
                     let store = self.store()?;
                     (store.verified(image, &self.key)?, store.path(image))
                 };
-                start(path, &image.version)
+                start(path, &image.version, limit)
             }
         }
-    }
-
-    // True means a downloaded engine failed and we selected a fallback.
-    fn retire(&self, worker: &mut Worker) -> io::Result<bool> {
-        // Never overlap two engines, including on loss of the control pipe.
-        worker.terminate()?;
-        if self.selected()?.is_none() {
-            return Ok(false);
-        }
-        self.restore_selection();
-        Ok(true)
     }
 
     fn restore_selection(&self) {
@@ -100,42 +89,117 @@ impl Installation {
         Ok(self.store()?.state.active.clone())
     }
 
+    // A till that has just been switched on can be too slow once. Give the
+    // selected engine a second chance before going back for good.
     fn boot(&self) -> io::Result<Worker> {
+        let mut second = false;
         loop {
             let current = self.selected()?;
-            match self.launch(current.as_ref()).and_then(activate) {
+            match self.launch(current.as_ref(), BOOT_LIMIT).and_then(activate) {
                 Ok(worker) => return Ok(worker),
                 Err(e) if current.is_none() => return Err(e),
-                Err(_) => self.restore_selection(),
+                Err(error) if !second => {
+                    tracing::warn!(%error, version = version_of(&current), "engine did not start; trying it once more");
+                    second = true;
+                }
+                Err(error) => {
+                    tracing::error!(%error, version = version_of(&current), "engine does not start; going back to the previous one");
+                    self.restore_selection();
+                    second = false;
+                }
             }
         }
     }
+
+    fn restart(&self, go_back: bool) -> io::Result<Worker> {
+        if go_back && self.selected()?.is_some() {
+            self.restore_selection();
+        }
+        self.boot()
+    }
 }
 
-// A fresh installation has no signed slot to retire. Reap the failed
-// baseline before starting one replacement, even with no writable store.
-// Do not turn a broken immutable image into a tight crash loop.
+fn version_of(image: &Option<Image>) -> &str {
+    image
+        .as_ref()
+        .map_or(env!("CARGO_PKG_VERSION"), |image| &image.version)
+}
+
+/// A cold till is slow; a trial during the quiet hours need not wait as long.
+const BOOT_LIMIT: Duration = Duration::from_secs(40);
+const TRIAL_LIMIT: Duration = Duration::from_secs(20);
+
+/// After serving this long, one failure is an accident, not a bad version.
+const PROVEN: Duration = Duration::from_secs(1800);
+
+struct Recovery {
+    failures: u32,
+    since: Instant,
+}
+
+impl Recovery {
+    fn new(since: Instant) -> Self {
+        Self { failures: 0, since }
+    }
+
+    // There is no last attempt. A shop with no printing and nobody to call
+    // must come back by itself, without spinning on a broken disk.
+    fn wait(&self) -> Duration {
+        Duration::from_secs(match self.failures {
+            0 | 1 => 0,
+            2 => 5,
+            3 => 15,
+            4 => 30,
+            5 => 60,
+            6 => 120,
+            _ => 300,
+        })
+    }
+}
+
+/// `start` receives whether it must first go back to the previous engine.
+/// `pause` answers false when Windows asks the service to stop.
 fn recover_worker(
-    installed: Option<&Installation>,
     worker: &mut Worker,
-    last_restart: &mut Option<Instant>,
-    now: Instant,
-    launch: impl FnOnce() -> io::Result<Worker>,
+    recovery: &mut Recovery,
+    now: impl Fn() -> Instant,
+    mut start: impl FnMut(bool) -> io::Result<Worker>,
+    pause: impl Fn(Duration) -> bool,
 ) -> io::Result<()> {
-    if let Some(install) = installed {
-        if install.retire(worker)? {
-            *worker = install.boot()?;
+    // Never overlap two engines, including on loss of the control pipe.
+    worker.terminate()?;
+    let mut go_back = now().saturating_duration_since(recovery.since) < PROVEN;
+    if !go_back {
+        recovery.failures = 0;
+    }
+    loop {
+        recovery.failures = recovery.failures.saturating_add(1);
+        tracing::warn!(
+            failures = recovery.failures,
+            wait_seconds = recovery.wait().as_secs(),
+            go_back,
+            "print engine lost; starting it again"
+        );
+        if !pause(recovery.wait()) {
             return Ok(());
         }
-    } else {
-        worker.terminate()?;
+        match start(go_back) {
+            Ok(fresh) => {
+                *worker = fresh;
+                recovery.since = now();
+                return Ok(());
+            }
+            Err(error) => tracing::error!(%error, "print engine did not start"),
+        }
+        go_back = true;
     }
-    if last_restart.is_some_and(|then| now.duration_since(then) < Duration::from_secs(60)) {
-        return Err(io::Error::other("Repeated MSI engine failure"));
+}
+
+fn restart(installed: Option<&Installation>, go_back: bool) -> io::Result<Worker> {
+    match installed {
+        Some(install) => install.restart(go_back),
+        None => start_base().and_then(activate),
     }
-    *last_restart = Some(now);
-    *worker = activate(launch()?)?;
-    Ok(())
 }
 
 fn activate(mut worker: Worker) -> io::Result<Worker> {
@@ -144,10 +208,14 @@ fn activate(mut worker: Worker) -> io::Result<Worker> {
 }
 
 fn start_base() -> io::Result<Worker> {
-    start(std::env::current_exe()?, env!("CARGO_PKG_VERSION"))
+    start(
+        std::env::current_exe()?,
+        env!("CARGO_PKG_VERSION"),
+        BOOT_LIMIT,
+    )
 }
 
-fn start(executable: PathBuf, version: &str) -> io::Result<Worker> {
+fn start(executable: PathBuf, version: &str, limit: Duration) -> io::Result<Worker> {
     let base = std::env::current_exe()?;
     let trusted = base.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let mut worker = Worker::launch(
@@ -155,7 +223,7 @@ fn start(executable: PathBuf, version: &str) -> io::Result<Worker> {
             .arg("--engine")
             .current_dir(trusted),
     )?;
-    if let Err(error) = worker.ready(version, Duration::from_secs(12)) {
+    if let Err(error) = worker.ready(version, limit) {
         worker.terminate()?;
         return Err(error);
     }
@@ -181,7 +249,8 @@ fn confirm_empty(queues: fn() -> Option<bool>) -> bool {
 
 struct Switch<'a> {
     worker: &'a mut Worker,
-    last_restart: &'a mut Option<Instant>,
+    recovery: &'a mut Recovery,
+    pause: &'a dyn Fn(Duration) -> bool,
     install: &'a Installation,
     proposal: Proposal,
     before: &'a service_update::Record,
@@ -202,11 +271,11 @@ impl Cutover for Switch<'_> {
             }
             Err(error) => {
                 recover_worker(
-                    Some(self.install),
                     self.worker,
-                    self.last_restart,
-                    Instant::now(),
-                    start_base,
+                    self.recovery,
+                    Instant::now,
+                    |go_back| self.install.restart(go_back),
+                    self.pause,
                 )?;
                 self.live = true;
                 Err(error)
@@ -245,7 +314,7 @@ impl Cutover for Switch<'_> {
             .trial
             .clone()
             .ok_or(io::ErrorKind::InvalidData)?;
-        *self.worker = self.install.launch(Some(&trial))?;
+        *self.worker = self.install.launch(Some(&trial), TRIAL_LIMIT)?;
         Ok(())
     }
 
@@ -260,6 +329,7 @@ impl Cutover for Switch<'_> {
 
     fn restart_previous(&mut self) -> io::Result<()> {
         *self.worker = self.install.boot()?;
+        self.recovery.since = Instant::now();
         self.live = true;
         Ok(())
     }
@@ -305,7 +375,18 @@ pub(crate) fn run(
     let mut next = Instant::now();
     let mut probe_at = next + Duration::from_secs(5);
     let mut discard_pending = false;
-    let mut last_restart = None;
+    let mut recovery = Recovery::new(Instant::now());
+    let pause = |limit: Duration| {
+        let until = Instant::now() + limit;
+        while !stop() {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return true;
+            }
+            thread::sleep(left.min(Duration::from_millis(100)));
+        }
+        false
+    };
     let mut pending: Option<Check> = None;
     while !stop() {
         if installed
@@ -314,13 +395,13 @@ pub(crate) fn run(
         {
             installed = None;
         }
-        if !worker.running()? || (Instant::now() >= probe_at && worker.probe().is_err()) {
+        if !worker.running()? || (Instant::now() >= probe_at && worker.heartbeat().is_err()) {
             recover_worker(
-                installed.as_deref(),
                 &mut worker,
-                &mut last_restart,
-                Instant::now(),
-                start_base,
+                &mut recovery,
+                Instant::now,
+                |go_back| restart(installed.as_deref(), go_back),
+                pause,
             )?;
             probe_at = Instant::now() + Duration::from_secs(5);
             discard_pending = pending.is_some();
@@ -340,7 +421,8 @@ pub(crate) fn run(
                 }) {
                     let mut change = Switch {
                         worker: &mut worker,
-                        last_restart: &mut last_restart,
+                        recovery: &mut recovery,
+                        pause: &pause,
                         install,
                         before: &state,
                         station: &station,
@@ -349,10 +431,26 @@ pub(crate) fn run(
                         proposal,
                         live: true,
                     };
-                    if let Err(error) = switch(&mut change) {
-                        Stage::Switch.failed(&error);
-                        if !change.live {
-                            return Err(error);
+                    let version = change.proposal.offer.version.clone();
+                    let outcome = switch(&mut change);
+                    let live = change.live;
+                    match outcome {
+                        Ok(()) => {
+                            recovery.since = Instant::now();
+                            tracing::info!(%version, "print engine updated");
+                        }
+                        Err(error) => {
+                            Stage::Switch.failed(&error);
+                            tracing::warn!(%version, %error, live, "update not applied; keeping the previous engine");
+                            if !live {
+                                recover_worker(
+                                    &mut worker,
+                                    &mut recovery,
+                                    Instant::now,
+                                    |go_back| install.restart(go_back),
+                                    pause,
+                                )?;
+                            }
                         }
                     }
                 }
@@ -426,42 +524,130 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn answering() -> io::Result<Worker> {
+        let script = "read go; echo LIVE; read ping; echo PONG; read stop";
+        Worker::launch(Command::new("/bin/sh").arg("-c").arg(script)).and_then(activate)
+    }
+
+    #[cfg(unix)]
+    fn mute() -> Worker {
+        Worker::launch(Command::new("/bin/sh").arg("-c").arg("read first")).unwrap()
+    }
+
+    #[cfg(unix)]
     #[test]
-    fn baseline_reap_does_not_require_a_previous_update() {
-        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-        std::fs::create_dir(&dir).unwrap();
-        let installation = Installation {
-            baseline_only: AtomicBool::new(false),
-            store: Mutex::new(Store::open(&dir).unwrap()),
-            key: String::new(),
-            _root: File::open(&dir).unwrap(),
-        };
-        let mut worker =
-            Worker::launch(Command::new("/bin/sh").arg("-c").arg("read first")).unwrap();
-        let launch = || {
-            let script = "read go; echo LIVE; read ping; echo PONG; read stop";
-            Worker::launch(Command::new("/bin/sh").arg("-c").arg(script))
-        };
-        let now = Instant::now();
-        let mut last = None;
-        recover_worker(Some(&installation), &mut worker, &mut last, now, launch).unwrap();
-        assert!(worker.running().unwrap());
-        assert!(installation.selected().unwrap().is_none());
-        assert!(installation.store().unwrap().can_try("0.2.1"));
-        assert!(recover_worker(None, &mut worker, &mut last, now, || panic!("loop")).is_err());
-        assert!(!worker.running().unwrap());
+    fn a_dying_engine_is_started_for_ever_with_growing_waits() {
+        use std::cell::RefCell;
+        let start = Instant::now();
+        let waits = RefCell::new(Vec::new());
+        let mut recovery = Recovery::new(start);
+        let mut worker = mute();
+        let mut tries = 0;
         recover_worker(
-            None,
             &mut worker,
-            &mut last,
-            now + Duration::from_secs(60),
-            launch,
+            &mut recovery,
+            || start,
+            |_| {
+                tries += 1;
+                if tries < 10 {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                answering()
+            },
+            |wait| {
+                waits.borrow_mut().push(wait.as_secs());
+                true
+            },
         )
         .unwrap();
         assert!(worker.running().unwrap());
+        assert_eq!(
+            waits.into_inner(),
+            [0, 5, 15, 30, 60, 120, 300, 300, 300, 300]
+        );
+        // An engine that starts and dies at once does not reset the wait.
+        let next = std::cell::Cell::new(None);
+        recover_worker(
+            &mut worker,
+            &mut recovery,
+            || start + Duration::from_secs(1),
+            |_| answering(),
+            |wait| {
+                next.set(Some(wait.as_secs()));
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(next.get(), Some(300));
         worker.stop().unwrap();
-        drop(installation);
-        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn windows_can_stop_the_service_during_a_long_wait() {
+        let start = Instant::now();
+        let mut worker = mute();
+        let mut recovery = Recovery::new(start);
+        recover_worker(
+            &mut worker,
+            &mut recovery,
+            || start,
+            |_| panic!("no start after a stop request"),
+            |_| false,
+        )
+        .unwrap();
+        assert!(!worker.running().unwrap());
+        worker.stop().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_accident_keeps_a_proven_engine_and_a_second_one_goes_back() {
+        let start = Instant::now();
+        let mut recovery = Recovery::new(start);
+        let mut worker = mute();
+        for (after, expected) in [(PROVEN.as_secs(), false), (PROVEN.as_secs() + 5, true)] {
+            let mut seen = None;
+            recover_worker(
+                &mut worker,
+                &mut recovery,
+                || start + Duration::from_secs(after),
+                |go_back| {
+                    seen = Some(go_back);
+                    answering()
+                },
+                |_| true,
+            )
+            .unwrap();
+            assert_eq!(seen, Some(expected));
+        }
+        worker.stop().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_restart_of_a_proven_engine_goes_back_on_the_next_try() {
+        let start = Instant::now();
+        let mut recovery = Recovery::new(start);
+        let mut worker = mute();
+        let mut seen = Vec::new();
+        recover_worker(
+            &mut worker,
+            &mut recovery,
+            || start + PROVEN,
+            |go_back| {
+                seen.push(go_back);
+                if go_back {
+                    answering()
+                } else {
+                    Err(io::ErrorKind::TimedOut.into())
+                }
+            },
+            |_| true,
+        )
+        .unwrap();
+        assert_eq!(seen, [false, true]);
+        worker.stop().unwrap();
     }
 
     #[cfg(unix)]
@@ -482,7 +668,8 @@ mod tests {
         };
         let mut worker =
             Worker::launch(Command::new("/bin/sh").arg("-c").arg("read first")).unwrap();
-        installation.retire(&mut worker).unwrap();
+        worker.terminate().unwrap();
+        installation.restore_selection();
         assert!(!worker.running().unwrap());
         assert!(installation.selected().unwrap().is_none());
         assert!(installation.baseline_only.load(Ordering::Acquire));
@@ -512,7 +699,8 @@ mod tests {
         engine.resume().unwrap();
         assert!(engine.running().unwrap());
         assert!(engine.probe().is_err());
-        installation.retire(&mut engine).unwrap();
+        engine.terminate().unwrap();
+        installation.restore_selection();
         assert!(!engine.running().unwrap());
         let restored = Store::open(&dir).unwrap();
         assert_eq!(restored.state.version(), "0.2.1");

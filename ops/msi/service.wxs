@@ -53,8 +53,12 @@
                             Type="ownProcess" Start="auto" ErrorControl="normal" Vital="yes"
                             Account="NT SERVICE\GourmelyPrint" Arguments="--service">
               <ServiceDependency Id="Spooler" />
+              <!-- Windows repeats the last action for every later failure. It must
+                   also act when the service itself reports that it failed. -->
+              <ServiceConfig Id="AlwaysBack" OnInstall="yes" OnReinstall="yes"
+                             FailureActionsWhen="failedToStopOrReturnedError" />
               <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart"
-                                  ThirdFailureActionType="none" RestartServiceDelayInSeconds="5" ResetPeriodInDays="1" />
+                                  ThirdFailureActionType="restart" RestartServiceDelayInSeconds="5" ResetPeriodInDays="1" />
             </ServiceInstall>
             <ServiceControl Id="Control" Name="GourmelyPrint" Start="install"
                             Stop="both" Remove="uninstall" Wait="yes" />

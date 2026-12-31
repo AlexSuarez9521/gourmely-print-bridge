@@ -115,6 +115,13 @@ impl Worker {
         self.expect("PONG", Duration::from_secs(2))
     }
 
+    /// Periodic check of a live engine. A till that swaps for a few seconds
+    /// must not lose the ticket being printed.
+    pub fn heartbeat(&mut self) -> io::Result<()> {
+        self.send("PING")?;
+        self.expect("PONG", Duration::from_secs(10))
+    }
+
     pub fn drain(&mut self) -> io::Result<bool> {
         self.send("DRAIN")?;
         match self.read(Duration::from_secs(2))?.as_str() {
@@ -243,6 +250,13 @@ mod tests {
         worker.ready("0.2.1", Duration::from_secs(1)).unwrap();
         assert!(worker.resume().is_err());
         worker.terminate().unwrap();
+    }
+
+    #[test]
+    fn a_slow_answer_from_a_live_engine_is_not_a_failure() {
+        let mut worker = fixture("read ping; sleep 3; echo PONG; read stop");
+        worker.heartbeat().unwrap();
+        worker.stop().unwrap();
     }
 
     fn fixture(script: &str) -> Worker {

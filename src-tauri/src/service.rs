@@ -72,7 +72,7 @@ unsafe extern "system" fn service_main(_: u32, _: *mut *mut u16) {
             },
             dwWin32ExitCode: code,
             dwCheckPoint: u32::from(pending),
-            dwWaitHint: if pending { 20000 } else { 0 },
+            dwWaitHint: if pending { 60000 } else { 0 },
             ..Default::default()
         };
         // SAFETY: valid until the single terminal report below.
@@ -85,6 +85,7 @@ unsafe extern "system" fn service_main(_: u32, _: *mut *mut u16) {
         report(SERVICE_START_PENDING, 0)?;
         windows_runtime::require_service_user()?;
         windows_runtime::own_tree()?;
+        crate::service_log::start("supervisor");
         service_supervisor::run(
             service_supervisor::Platform {
                 station: crate::windows_acl::handoff::station_for_update,
@@ -97,6 +98,9 @@ unsafe extern "system" fn service_main(_: u32, _: *mut *mut u16) {
             || report(SERVICE_STOP_PENDING, 0),
         )
     });
+    if let Ok(Err(error)) = &outcome {
+        tracing::error!(%error, "service stopped; Windows will start it again");
+    }
     let code = match outcome {
         Ok(Ok(())) => 0,
         Ok(Err(e)) => e
@@ -113,6 +117,7 @@ unsafe extern "system" fn service_main(_: u32, _: *mut *mut u16) {
 /// Hold the ledger and runtime for the entire lifetime of the inherited pipes.
 pub fn engine() -> io::Result<()> {
     windows_runtime::require_service_user()?;
+    crate::service_log::start("engine");
     maintenance::hold_at_boot();
     crate::service_queues::enable();
     #[cfg(feature = "service-lab")]
@@ -120,7 +125,8 @@ pub fn engine() -> io::Result<()> {
         thread::sleep(Duration::from_secs(30));
         return Err(io::ErrorKind::TimedOut.into());
     }
-    let _runtime = start()?;
+    let _runtime = start()
+        .inspect_err(|error| tracing::error!(%error, "the print engine cannot open the station"))?;
     service_process::serve_control(
         io::stdin().lock(),
         io::stdout().lock(),

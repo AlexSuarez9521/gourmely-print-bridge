@@ -32,6 +32,9 @@ pub mod relay;
 pub mod server;
 #[cfg(all(windows, not(debug_assertions)))]
 pub mod service;
+#[cfg(any(test, all(windows, not(debug_assertions))))]
+#[cfg_attr(test, allow(dead_code))]
+mod service_log;
 pub mod service_mode;
 #[cfg(any(test, all(windows, not(debug_assertions))))]
 #[cfg_attr(test, allow(dead_code))]
