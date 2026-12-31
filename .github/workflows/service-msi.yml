@@ -63,6 +63,11 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - uses: dtolnay/rust-toolchain@stable
+      # A test fixture of a fixed commit. It never leaves the rehearsal.
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/fixture
+          key: legacy-msi-75b4cb1270b13888224152e144671a5d64987a14-1
       - name: Build stock 0.1.9 and the service package
         shell: pwsh
         env:
@@ -71,13 +76,17 @@ jobs:
           . ./candidate/ops/msi/preflight.ps1
           $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'msi-target'
           $out = (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'packages')).FullName
-          Push-Location legacy
-          npm run tauri -- build --bundles msi --config "$config"
-          $old = @(Get-ChildItem "$env:CARGO_TARGET_DIR/release/bundle/msi/*.msi")
-          if ($old.Count -ne 1) { throw 'Expected one legacy package' }
-          Copy-Item $old[0].FullName "$out/legacy.msi"
-          cargo clean --manifest-path src-tauri/Cargo.toml --release --locked -p print-bridge
-          Pop-Location
+          $fixture = (New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'fixture')).FullName
+          if (!(Test-Path "$fixture/legacy.msi")) {
+            Push-Location legacy
+            npm run tauri -- build --bundles msi --config "$config"
+            $old = @(Get-ChildItem "$env:CARGO_TARGET_DIR/release/bundle/msi/*.msi")
+            if ($old.Count -ne 1) { throw 'Expected one legacy package' }
+            Copy-Item $old[0].FullName "$fixture/legacy.msi"
+            cargo clean --manifest-path src-tauri/Cargo.toml --release --locked -p print-bridge
+            Pop-Location
+          }
+          Copy-Item "$fixture/legacy.msi" $out
           Set-Location candidate
           npm ci
           npm run build
@@ -87,12 +96,24 @@ jobs:
           Copy-Item "$env:CARGO_TARGET_DIR/release/print-bridge.exe" $out
           ./ops/msi/build.ps1 -Wix $wix -Exe "$out/print-bridge.exe" -OutputDirectory $env:RUNNER_TEMP
           Copy-Item "$env:RUNNER_TEMP/service.msi" $out
+          node ops/setup/pack.mjs "$out/service.msi" "$env:RUNNER_TEMP/GourmelyPrint"
+          # The engine for later updates must be the one inside this package.
+          $inside = Join-Path $env:RUNNER_TEMP 'inside'
+          $p = Start-Process msiexec.exe -ArgumentList "/a `"$((Resolve-Path "$out/service.msi").Path)`" /qn TARGETDIR=`"$inside`"" -PassThru -Wait
+          $image = @(Get-ChildItem $inside -Recurse -Filter print-bridge.exe)
+          if ($p.ExitCode -or $image.Count -ne 1 -or (Get-FileHash $image[0]).Hash -ne (Get-FileHash "$out/print-bridge.exe").Hash) { throw 'Another engine' }
       - uses: actions/upload-artifact@v7
         with:
           name: lab-packages
           if-no-files-found: error
           retention-days: 2
           path: ${{ runner.temp }}/packages
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer-kit
+          if-no-files-found: error
+          retention-days: 2
+          path: ${{ runner.temp }}/GourmelyPrint
 
   msi:
     needs: packages
@@ -124,6 +145,9 @@ jobs:
       - name: Exercise Windows handle sharing with the packages built above
         shell: pwsh
         env:
+          # Tests only. What goes to a shop is built above with the full optimizer.
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
           LAB_ENVIRONMENT: ${{ runner.environment }}
         run: |
           . ./candidate/ops/msi/preflight.ps1
@@ -205,12 +229,17 @@ jobs:
           retention-days: 2
           path: ${{ runner.temp }}/SHA256SUMS
 
-  # The definitive installer, start to end, with the package proved above.
+  # The definitive installer, start to end, with the package proved above. One
+  # computer per case, all at once.
   setup:
     needs: packages
     if: github.repository == 'AlexSuarez9521/gourmely-print-bridge'
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [1, 2, 4, 5, 6]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -223,47 +252,39 @@ jobs:
         with:
           name: lab-packages
           path: input
-      - name: Assemble the installer and rehearse it on a disposable shop
+      - uses: actions/download-artifact@v5
+        with:
+          name: installer-kit
+          path: kit
+      - name: Rehearse the installer on a disposable shop
         shell: pwsh
         env:
           LAB_ENVIRONMENT: ${{ runner.environment }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $msi = (Resolve-Path input/service.msi).Path
-          $kit = "$env:RUNNER_TEMP\GourmelyPrint"
-          node ops/setup/pack.mjs $msi $kit
-          if ($LASTEXITCODE) { throw 'No kit' }
           # The real program that new shops download today, by its exact bytes.
           $released = "$env:RUNNER_TEMP\released-0.1.7.msi"
           Invoke-WebRequest 'https://github.com/AlexSuarez9521/gourmely-print-bridge/releases/download/v0.1.7/GourmelyPrint-Bridge-setup.msi' -OutFile $released
           if ((Get-FileHash $released).Hash -ne '80A9143275B40B5F72C862C402EB0F3EC161F2DFB48916A4CAA4CDDE09980F1F') { throw 'Different 0.1.7' }
-          ./ops/setup/lab.ps1 -Kit $kit -Legacy (Resolve-Path input/legacy.msi).Path -Released $released
-          if ((Get-FileHash "$kit\service.msi").Hash -ne (Get-FileHash $msi).Hash) { throw 'The package changed' }
-          # The engine for later updates must be the one inside this package.
-          $inside = "$env:RUNNER_TEMP\inside"
-          $p = Start-Process msiexec.exe -ArgumentList "/a `"$kit\service.msi`" /qn TARGETDIR=`"$inside`"" -PassThru -Wait
-          $image = @(Get-ChildItem $inside -Recurse -Filter print-bridge.exe)
-          if ($p.ExitCode -or $image.Count -ne 1 -or (Get-FileHash $image[0]).Hash -ne (Get-FileHash input/print-bridge.exe).Hash) { throw 'Another engine' }
+          ./ops/setup/lab.ps1 -Kit (Resolve-Path kit).Path -Legacy (Resolve-Path input/legacy.msi).Path -Released $released -Only '${{ matrix.case }}'
       - name: Keep the pictures for the owner
-        if: always()
+        if: always() && matrix.case == 1
         uses: actions/upload-artifact@v7
         with:
           name: installer-pictures
           retention-days: 14
           path: ${{ runner.temp }}/pictures
-      - uses: actions/upload-artifact@v7
-        with:
-          name: installer-kit
-          if-no-files-found: error
-          retention-days: 2
-          path: ${{ runner.temp }}/GourmelyPrint
 
-  # A power cut at every step of the real installation.
+  # A power cut at every step of the real installation, shared by computers.
   cuts:
     needs: packages
     if: github.repository == 'AlexSuarez9521/gourmely-print-bridge'
     runs-on: windows-latest
-    timeout-minutes: 150
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -276,15 +297,21 @@ jobs:
         with:
           name: lab-packages
           path: input
+      - uses: actions/download-artifact@v5
+        with:
+          name: installer-kit
+          path: kit
       - name: Who prints one minute after the power is back
         shell: pwsh
         env:
           LAB_ENVIRONMENT: ${{ runner.environment }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          node ops/setup/pack.mjs input/service.msi "$env:RUNNER_TEMP\GourmelyPrint"
-          if ($LASTEXITCODE) { throw 'No kit' }
-          ./ops/setup/cuts.ps1 -Kit "$env:RUNNER_TEMP\GourmelyPrint" -Legacy (Resolve-Path input/legacy.msi).Path
+        run: ./ops/setup/cuts.ps1 -Kit (Resolve-Path kit).Path -Legacy (Resolve-Path input/legacy.msi).Path -Part ${{ matrix.part }} -Of 7
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cuts-${{ matrix.part }}
+          if-no-files-found: error
+          retention-days: 2
+          path: ${{ runner.temp }}/cuts-${{ matrix.part }}.txt
 
   # Only when every rehearsal passed with these very bytes.
   candidate:
@@ -302,6 +329,11 @@ jobs:
           test "$built" = "$(tr 'A-F' 'a-f' < all/msi-proof/SHA256SUMS | cut -d' ' -f1)"
           (cd all/installer-kit && sha256sum --check --strict SHA256SUMS)
           grep -qx "$built  service.msi" all/installer-kit/SHA256SUMS
+          # Every row of the matrix ran, and enough cuts fell inside Windows Installer.
+          rows=0; inside=0
+          for file in all/cuts-*/cuts-*.txt; do read -r a b < <(tr -d '\r' < "$file"); rows=$((rows + a)); inside=$((inside + b)); done
+          echo "$rows rows, $inside cuts inside Windows Installer"
+          test "$rows" -ge 27 && test "$inside" -ge 5
           mkdir -p out lab
           mv all/installer-kit out/GourmelyPrint
           cp all/lab-packages/print-bridge.exe out/service-x86_64.exe

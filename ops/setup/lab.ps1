@@ -1,6 +1,6 @@
 # Disposable hosted Windows only. Real packages, real installer, invented shop.
 # Usage: ops/setup/lab.ps1 -Kit <folder> -Legacy <0.1.9 msi> -Released <0.1.7 msi>
-param([Parameter(Mandatory)][string]$Kit, [Parameter(Mandatory)][string]$Legacy, [Parameter(Mandatory)][string]$Released)
+param([Parameter(Mandatory)][string]$Kit, [Parameter(Mandatory)][string]$Legacy, [Parameter(Mandatory)][string]$Released, [string]$Only = '')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . "$PSScriptRoot/../lab-handover.ps1"
@@ -12,17 +12,18 @@ $pictures = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'pictures')
 # Without this the old and the new program would call GitHub and production.
 [void](New-NetFirewallRule -DisplayName 'Disposable bridge egress guard' -Profile Any -Program $exe -Direction Outbound -Action Block -Protocol TCP -RemotePort 80,443)
 
-foreach ($word in 'instalando', 'listo', 'regreso', 'sin-cambios') {
+if ($Only -in '', '1') { foreach ($word in 'instalando', 'listo', 'regreso', 'sin-cambios') {
     & $shell -NoProfile -ExecutionPolicy Bypass -File "$Kit\aviso.ps1" -Picture "$pictures\aviso-$word.png" -Word $word
     # A machine without a desktop can refuse to draw. Look at the pictures.
     Say "notice $word`: exit $LASTEXITCODE, $((Get-Item "$pictures\aviso-$word.png" -ErrorAction SilentlyContinue).Length) bytes"
-}
+} }
 
 # Every case starts from a clean computer and runs even if another one failed:
 # one run has to show everything that is wrong.
 $results = [ordered]@{}
 $dirty = $false
 function Case([string]$Name, [scriptblock]$Body) {
+    if ($Only -and !$Name.StartsWith("$Only.")) { return }
     if ($script:dirty) { $results[$Name] = 'NOT RUN: the computer could not be cleaned'; return }
     Say "======== $Name"
     try { . $Body; $results[$Name] = 'ok' }
@@ -148,5 +149,6 @@ Case '6. Over the published 0.1.7' {
 }
 
 $results.GetEnumerator() | ForEach-Object { Say "$($_.Value)  |  $($_.Key)" }
+if (!$results.Count) { throw 'No such case' }
 if ($results.Values | Where-Object { $_ -ne 'ok' }) { throw 'At least one case failed; the list is above' }
 Say 'Installer lab passed. No real till, reboot, server or paper. 0.1.8 was never published and is not exercised.'

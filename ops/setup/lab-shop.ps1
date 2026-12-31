@@ -9,6 +9,8 @@ $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $port = 18080
 $hub = $null
+# A clean Windows profile does not have this key.
+if (!(Test-Path $run)) { [void](New-Item -Path $run -Force) }
 if ((Test-Path $root) -or (Test-Path $data) -or (Test-Path $exe)) { throw 'Fresh runner required' }
 
 function Say($text) { Write-Host "[$([datetime]::Now.ToString('HH:mm:ss'))] $text" }
@@ -116,22 +118,30 @@ function Set-Quiet {
         if (Test-Path "$data\$name") { [IO.File]::SetLastWriteTime("$data\$name", [datetime]::Now.AddMinutes(-2)) }
     }
 }
+function Test-RunEntry { (Test-Path $run) -and $null -ne (Get-Item $run).GetValue('GourmelyPrint Bridge') }
+# One check, one line, with what was found.
 function Assert-New([string]$Name) {
-    $service = Service
-    $rows = Programs
-    Check (@(Kinds).Count -eq 1 -and (Kinds)[0] -like '0.2.*' -and $service.State -eq 'Running' -and $service.StartMode -eq 'Auto') "$Name`: only the new version is registered and it starts with Windows"
-    Check ($rows.Count -eq 2 -and !(UserPrograms) -and !($rows | Where-Object SessionId -ne 0)) "$Name`: one supervisor, one engine, nothing in a user session"
-    Check (!(Get-ItemProperty $run).PSObject.Properties['GourmelyPrint Bridge'] -and !(Tasks)) "$Name`: no old logon entry, no old task, no installer task"
-    Check ((Phase) -eq 'done') "$Name`: finished"
+    $kinds = @(Kinds); $service = Service; $rows = @(Programs); $user = @(UserPrograms)
+    Check ($kinds.Count -eq 1 -and $kinds[0] -like '0.2.*') "$Name`: only the new version is registered [$($kinds -join ', ')]"
+    Check ($service -and $service.State -eq 'Running') "$Name`: the service works [$(if ($service) { $service.State } else { 'no service' })]"
+    Check ($service.StartMode -eq 'Auto') "$Name`: it starts with Windows [$($service.StartMode)]"
+    Check ($rows.Count -eq 2 -and !$user.Count) "$Name`: one supervisor and one engine, nothing opened by a user [$($rows.Count), $($user.Count)]"
+    Check (!@($rows | Where-Object SessionId -ne 0).Count) "$Name`: nothing in a user session [$(@($rows.SessionId) -join ', ')]"
+    Check (!(Test-RunEntry)) "$Name`: no old logon entry"
+    Check (!@(Tasks).Count) "$Name`: no task left [$(@(Tasks) -join ', ')]"
+    Check ((Phase) -eq 'done') "$Name`: finished [$(Phase)]"
 }
 function Assert-Old([string]$Name) {
-    Check (@(Kinds).Count -eq 1 -and (Kinds)[0] -like '0.1.*' -and !(Service) -and (Get-FileHash $exe).Hash -eq $before.exe) "$Name`: the previous version is back, same file"
-    Check ((Get-FileHash $config).Hash -eq $before.config) "$Name`: same station"
-    Check ([bool](Get-ItemProperty $run).PSObject.Properties['GourmelyPrint Bridge'] -and (Tasks) -contains 'GourmelyPrint Bridge' -and @(Tasks).Count -eq 1) "$Name`: opens at logon as before"
-    if (Select-String -Path "$root\setup.log" -Pattern 'previous-waits-for-sign-in' -Quiet) { Say "$Name`: this machine has no desktop session; opening was left for the next sign-in" }
-    else { Check (@(Programs).Count -eq 1 -and @(UserPrograms).Count -eq 1) "$Name`: opened again for the same user" }
+    $kinds = @(Kinds); $tasks = @(Tasks)
+    Check ($kinds.Count -eq 1 -and $kinds[0] -like '0.1.*') "$Name`: only the previous version is registered [$($kinds -join ', ')]"
+    Check (!(Service)) "$Name`: no service left"
+    Check ((Get-FileHash $exe).Hash -eq $before.exe) "$Name`: the same file"
+    Check ((Get-FileHash $config).Hash -eq $before.config) "$Name`: the same station"
+    Check (Test-RunEntry) "$Name`: the logon entry is there"
+    Check ($tasks.Count -eq 1 -and $tasks[0] -eq 'GourmelyPrint Bridge') "$Name`: its own task and no other [$($tasks -join ', ')]"
+    if ((Test-Path "$root\setup.log") -and (Select-String -Path "$root\setup.log" -Pattern 'previous-waits-for-sign-in' -Quiet)) { Say "$Name`: no desktop session; opening was left for the next sign-in" }
+    else { Check (@(Programs).Count -eq 1 -and @(UserPrograms).Count -eq 1) "$Name`: opened again for the same user [$(@(Programs).Count), $(@(UserPrograms).Count)]" }
 }
-
 
 # Who prints? Asked from outside, without the installer's own functions.
 function Get-Who {

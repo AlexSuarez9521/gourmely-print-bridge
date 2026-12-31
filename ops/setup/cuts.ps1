@@ -5,7 +5,7 @@
 #
 # Killing processes is not pulling the plug: what Windows had not written to the
 # disk yet is not lost here. tests/setup-flow.ps1 covers the rest by simulation.
-param([Parameter(Mandatory)][string]$Kit, [Parameter(Mandatory)][string]$Legacy)
+param([Parameter(Mandatory)][string]$Kit, [Parameter(Mandatory)][string]$Legacy, [int]$Part = 1, [int]$Of = 1)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . "$PSScriptRoot/../lab-handover.ps1"
@@ -66,8 +66,7 @@ function Stop-Power {
 }
 function Start-Power {
     if (Test-Svc) { try { Start-Service GourmelyPrint } catch { Say "service did not start: $($_.Exception.Message)" } }
-    $entry = (Get-ItemProperty $run).PSObject.Properties['GourmelyPrint Bridge']
-    if ($entry -and [IO.File]::Exists($exe)) { [void](Start-Process $entry.Value.Trim('"') -PassThru) }
+    if ((Test-RunEntry) -and [IO.File]::Exists($exe)) { [void](Start-Process (Get-Item $run).GetValue('GourmelyPrint Bridge').Trim('"') -PassThru) }
     if (Get-ScheduledTask -TaskName 'GourmelyPrint Setup' -ErrorAction SilentlyContinue) {
         Enable-ScheduledTask -TaskName 'GourmelyPrint Setup' | Out-Null
         Start-ScheduledTask -TaskName 'GourmelyPrint Setup'
@@ -127,7 +126,11 @@ function Invoke-Again([string]$Name) {
 
 # One broken row must not hide the others.
 $dirty = $false
+$count = 0
 function Row([string]$Name, [scriptblock]$Body) {
+    # Several machines share the rows, so that one round is not an hour.
+    $script:count++
+    if (($script:count - 1) % $Of -ne $Part - 1) { return }
     if ($script:dirty) { $table.Add([pscustomobject]@{ Cut = $Name; Left = 'NOT RUN'; Prints = ''; After = ''; Ended = ''; Ok = $false }); return }
     try { . $Body }
     catch {
@@ -170,7 +173,7 @@ Row 'no Windows Installer' {
     foreach ($i in 1..60) { $who = Get-Who; if ($who) { break }; Start-Sleep -Seconds 1 }
     $byHand = [bool](Select-String -Path "$root\setup.log" -Pattern 'by-hand' -Quiet)
     $same = (Get-FileHash $exe).Hash -eq $before.exe -and (Get-FileHash $config).Hash -eq $before.config -and !(Test-Svc)
-    $entry = [bool](Get-ItemProperty $run).PSObject.Properties['GourmelyPrint Bridge']
+    $entry = Test-RunEntry
     Show-Log
     $table.Add([pscustomobject]@{ Cut = 'no Windows Installer'; Left = "by hand=$byHand same=$same entry=$entry"; Prints = $who; After = "$([int]$clock.Elapsed.TotalSeconds) s"
         Ended = "exit $($p.ExitCode)"; Ok = ($who -eq 'old' -and $byHand -and $same -and $entry -and $p.ExitCode -eq 0) })
@@ -181,4 +184,6 @@ $table | Format-Table Cut, Prints, After, Ended, Ok, Left -AutoSize | Out-String
 $marked = @($table | Where-Object { $_.Left -like '*mark=True*' }).Count
 Say "$($table.Count) rows; $marked cuts left Windows Installer interrupted"
 if ($table | Where-Object { !$_.Ok }) { throw 'At least one cut did not end with one program printing within a minute' }
-if ($marked -lt 5) { throw 'Too few cuts inside Windows Installer to prove anything' }
+if (!$table.Count) { throw 'Nothing ran' }
+# The last job adds up the pieces.
+"$($table.Count) $marked" | Set-Content (Join-Path $env:RUNNER_TEMP "cuts-$Part.txt") -Encoding ascii

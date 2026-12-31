@@ -25,5 +25,8 @@ jobs:
       - name: Exercise signed offers, an unresponsive trial and recovery
         shell: pwsh
         env:
+          # Four engines that never leave this machine.
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
           LAB_ENVIRONMENT: ${{ runner.environment }}
         run: ./ops/update-lab.ps1

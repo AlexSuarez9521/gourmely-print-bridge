@@ -92,8 +92,18 @@ test('only the tested MSI and its checksum leave a green disposable lab', () => 
   assert.match(workflow, /hosted_windows_queue -- --ignored --exact[\s\S]+1 passed/);
   assert.ok(workflow.indexOf('name: msi-proof') > workflow.indexOf('run: ./ops/msi/lab.ps1'));
   const job = id => workflow.split(`\n  ${id}:\n`)[1].split(/\n  [a-z]+:\n/)[0];
-  assert.match(job('setup'), /ops\/setup\/lab\.ps1 -Kit \$kit/);
+  assert.match(job('setup'), /ops\/setup\/lab\.ps1 -Kit \(Resolve-Path kit\)/);
   assert.match(job('cuts'), /ops\/setup\/cuts\.ps1 -Kit/);
+  // Split between computers, and nothing lost in the split.
+  const cases = [...readContract('ops/setup/lab.ps1').matchAll(/^Case '(\d)\. /gm)].map(m => m[1]);
+  assert.match(job('setup'), new RegExp(`case: \\[${cases.join(', ')}\\]`));
+  const parts = job('cuts').match(/part: \[([\d, ]+)\]/)[1].split(', ');
+  assert.deepEqual(parts, parts.map((_, i) => String(i + 1)));
+  assert.match(job('cuts'), new RegExp(`-Of ${parts.length}\\n`));
+  for (const id of ['setup', 'cuts']) assert.match(job(id), /fail-fast: false/);
+  assert.match(job('candidate'), /test "\$rows" -ge 27 && test "\$inside" -ge 5/);
+  // The bytes for a shop are built once, with the full optimizer.
+  assert.doesNotMatch(job('packages'), /CARGO_PROFILE/);
   assert.match(job('msi'), /hosted_ticket_survives_a_spooler_restart -- --ignored --exact[^]+1 passed/);
   // Nothing is kept for a shop unless every rehearsal passed, with equal bytes.
   const last = job('candidate');
