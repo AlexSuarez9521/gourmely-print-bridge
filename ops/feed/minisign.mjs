@@ -5,6 +5,10 @@ import { createHash, createPublicKey, verify as verifySignature } from 'node:cry
 const lines = text => Buffer.from(text.trim(), 'base64').toString('utf8').trim().split(/\r?\n/);
 const need = (ok, why) => { if (!ok) throw new Error(why); };
 
+// The name of a key, written as minisign writes it.
+export const keyId = publicKey =>
+  Buffer.from(Buffer.from(lines(publicKey)[1], 'base64').subarray(2, 10)).reverse().toString('hex').toUpperCase();
+
 export function verify(bytes, signature, publicKey) {
   const key = Buffer.from(lines(publicKey)[1] ?? '', 'base64');
   need(key.length === 42 && key.subarray(0, 2).toString() === 'Ed', 'invalid public key');

@@ -263,6 +263,15 @@ pub(crate) fn public_key() -> Option<String> {
     }
 }
 
+#[cfg(all(test, not(feature = "service-lab")))]
+#[test]
+fn the_embedded_key_is_the_one_made_for_this_version() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let text = String::from_utf8(STANDARD.decode(public_key().unwrap()).unwrap()).unwrap();
+    assert!(text.starts_with("untrusted comment: minisign public key: DEA28817609B5517\n"));
+    minisign_verify::PublicKey::decode(&text).unwrap();
+}
+
 #[cfg(not(feature = "service-lab"))]
 type Client = crate::update_feed::FeedClient;
 
