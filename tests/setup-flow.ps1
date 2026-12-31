@@ -1,153 +1,314 @@
-# A pretend shop. Cut the power before and after every change and check that the
-# computer always ends with exactly one program that prints.
+# A pretend shop with the real order of steps (ops/setup/flow.ps1). Windows
+# Installer is not one step here: it removes the old files, copies the new ones,
+# creates the service, changes the owner of the station and starts it, and the
+# lights can go out between any two of those.
+#
+# One question after every cut and every fault: WHO PRINTS one minute after the
+# power is back? It must be one program. Never none, never two.
+param([switch]$Table)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/../ops/setup/flow.ps1"
 function Check($ok, $why = '') { if (!$ok) { throw "Failed line $($MyInvocation.ScriptLineNumber): $why" } }
 
-$fixture = @{}
-function New-Shop($kind = 'legacy', $version = '0.1.9', $paired = $true) {
-    $script:shop = @{
-        kind = $kind; version = $version; hash = "old-$version"; owner = 'cashier'
-        desktop = ($kind -eq 'legacy'); service = ($kind -eq 'service'); signedIn = $true
-        resume = $false; state = $null; package = $null; oldStart = ($kind -eq 'legacy'); notice = $null
-        steps = 0; cutAt = 0; fail = ''; log = @(); healthy = $true; both = $false; saved = $false; busy = $false; dark = $false
-    }
-    $shop.paired = $paired
-}
 class PowerCut : Exception { PowerCut() : base('power') {} }
-# Every change is a point where the lights can go out: before it or after it.
-function Change($name, $action) {
-    $shop.steps++
-    if ($shop.steps -eq $shop.cutAt) { $shop.desktop = $false; $shop.dark = $true; throw [PowerCut]::new() }
-    if ($shop.fail -eq $name) { throw "fault in $name" }
-    & $action
-    if ($shop.desktop -and $shop.service) { $shop.both = $true }
-    $shop.steps++
-    if ($shop.steps -eq $shop.cutAt) { $shop.desktop = $false; $shop.dark = $true; throw [PowerCut]::new() }
-}
-# In the dark nothing else runs, not even a catch block.
-function Light { if ($shop.dark) { throw [PowerCut]::new() } }
 
-function Write-SetupLog($Stage, $Failure) { $shop.log += $Stage }
-function Get-KitVersion { '0.2.0' }
-function Get-Edition { Light; [pscustomobject]@{ Kind = $shop.kind; Version = $shop.version } }
-function Get-ProgramHash { $shop.hash }
-function Get-Before {
-    if ($shop.busy) { throw 'refused before any change' }
-    [pscustomobject]@{ Kind = $shop.kind; Version = $shop.version; Hash = $shop.hash; Paired = $shop.paired; Running = $shop.desktop }
+# ---- the computer -----------------------------------------------------------
+function New-Shop([string]$Kind = 'legacy', [string]$Version = '0.1.9', [bool]$Paired = $true) {
+    $file = @{ legacy = 'old'; service = 'mid'; absent = '' }[$Kind]
+    $script:shop = @{
+        # Disk and registry: what a power cut keeps.
+        reg = @(if ($file) { $file }); file = $file; svc = ($Kind -eq 'service'); acl = $(if ($Kind -eq 'service') { 'service' } else { 'cashier' })
+        run = ($Kind -eq 'legacy'); runCopy = $false; task = $false; state = $null; saved = ''; exeCopy = ''
+        inProgress = $false; undo = $null
+        # Memory: what a power cut loses.
+        desktop = ($Kind -eq 'legacy'); running = ($Kind -eq 'service'); msiexec = $false; notice = $null
+        # The scenario.
+        version = $Version; paired = $Paired; healthy = $true; signedIn = $true; settles = $true; busy = $false
+        steps = 0; cutAt = 0; dark = $false; fault = ''; faultOnce = $false; throwAt = 0; fullAfter = ''; log = @(); two = $false; trace = @()
+    }
 }
-function New-SetupState($Version, $Before) { [pscustomobject]@{ Version = $Version; Before = $Before; Phase = ''; Later = $false } }
-function Save-State($State) { Light; $copy = $State | ConvertTo-Json -Depth 5; Change 'state' { $shop.state = $copy } }
-function Read-State { if ($shop.state) { $shop.state | ConvertFrom-Json } }
-function Save-Previous($Before) { Change 'previous' { $shop.package = @{ kind = $shop.kind; version = $shop.version; hash = $shop.hash }; $shop.saved = $true } }
-function Register-Resume { Change 'task' { $shop.resume = $true } }
-function Unregister-Resume { Light; Change 'untask' { $shop.resume = $false } }
-function Start-Notice($Before) { $shop.notice = 'instalando' }
-function Set-Notice($Text) { $shop.notice = $Text }
-function Wait-PrintersQuiet { if ($shop.fail -eq 'quiet') { throw 'still printing' } }
-function Wait-InstallerIdle { Light }
-function Test-InstallerIdle { $true }
-function Stop-OldProgram($Before) { Change 'stop' { $shop.desktop = $false } }
-function Invoke-Msi($Operation) {
-    Change $Operation {
+function Light { if ($shop.dark) { throw [PowerCut]::new() } }
+function Watch { if ((Test-OldPrints) -and (Test-NewPrints)) { $shop.two = $true } }
+function Cut { $shop.dark = $true; $shop.desktop = $false; $shop.running = $false; $shop.msiexec = $false; throw [PowerCut]::new() }
+# Every change to the computer goes through here.
+function Change([string]$Name, [scriptblock]$Action) {
+    Light
+    if ($shop.fault -eq $Name) { if ($shop.faultOnce) { $shop.fault = '' }; throw "fault in $Name" }
+    $shop.steps++
+    $shop.trace += "before $Name"
+    if ($shop.steps -eq $shop.cutAt) { Cut }
+    if ($shop.steps -eq $shop.throwAt) { throw "one fault before $Name" }
+    . $Action
+    Watch
+    if ($shop.fullAfter -eq $Name) { $shop.fault = 'state' }
+    $shop.steps++
+    $shop.trace += "after $Name"
+    if ($shop.steps -eq $shop.cutAt) { Cut }
+    if ($shop.steps -eq $shop.throwAt) { throw "one fault after $Name" }
+}
+function Test-OldPrints { $shop.desktop -and $shop.acl -eq 'cashier' }
+function Test-NewPrints { $shop.running -and $shop.svc -and $shop.acl -eq 'service' -and ($shop.file -eq 'mid' -or ($shop.file -eq 'new' -and $shop.healthy)) }
+function Get-Who { @(if (Test-OldPrints) { 'old' }; if (Test-NewPrints) { 'new' }) -join '+' }
+
+# ---- Windows Installer ------------------------------------------------------
+$disk = 'reg', 'file', 'svc', 'acl'
+function Invoke-Package([string]$Operation) {
+    Change "$Operation-begin" {
+        $shop.undo = @{}; foreach ($key in $disk) { $shop.undo[$key] = $shop[$key] }
+        $shop.inProgress = $true; $shop.msiexec = $true
+    }
+    try {
         switch ($Operation) {
             'install' {
-                Check (!$shop.desktop) 'installed over a running desktop'
-                Check $shop.saved 'no way back'
-                Check $shop.resume 'nobody would finish'
-                $shop.kind = 'service'; $shop.version = '0.2.0'; $shop.hash = 'new'; $shop.service = $true; $shop.owner = 'service'
+                Change 'install-unregister' { $shop.reg = @() }
+                Change 'install-delete' { $shop.file = '' }
+                Change 'install-copy' { $shop.file = 'new' }
+                Change 'install-service' { $shop.svc = $true }
+                Change 'install-owner' { $shop.acl = 'service' }
+                Change 'install-register' { $shop.reg = @('new') }
+                Change 'install-start' { $shop.running = $true }
             }
-            'remove' { $shop.kind = 'absent'; $shop.version = ''; $shop.hash = ''; $shop.service = $false; $shop.owner = 'cashier' }
+            'remove' {
+                Change 'remove-stop' { $shop.running = $false }
+                Change 'remove-owner' { $shop.acl = 'cashier' }
+                Change 'remove-service' { $shop.svc = $false }
+                Change 'remove-delete' { $shop.file = '' }
+                Change 'remove-unregister' { $shop.reg = @() }
+            }
             'previous' {
-                $shop.kind = $shop.package.kind; $shop.version = $shop.package.version; $shop.hash = $shop.package.hash
-                $shop.service = ($shop.kind -eq 'service')
+                Change 'previous-copy' { $shop.file = $shop.saved }
+                if ($shop.saved -eq 'mid') { Change 'previous-service' { $shop.svc = $true; $shop.acl = 'service'; $shop.running = $true } }
+                Change 'previous-register' { $shop.reg = @($shop.saved) }
             }
         }
+        Change "$Operation-commit" { $shop.inProgress = $false; $shop.undo = $null; $shop.msiexec = $false }
+    } catch {
+        if ($shop.dark) { throw }
+        Undo-Package-Windows
+        throw "Windows Installer: $Operation 1603"
     }
+}
+function Undo-Package-Windows {
+    foreach ($key in $disk) { $shop[$key] = $shop.undo[$key] }
+    $shop.running = $shop.svc -and $shop.file -ne ''
+    $shop.inProgress = $false; $shop.undo = $null; $shop.msiexec = $false
+}
+function Invoke-Msi([string]$Operation, [switch]$Settle) {
+    Light
+    if ($Operation -eq 'install') {
+        Check (!$shop.desktop) 'installed over an open program'
+        if (!(Test-Path variable:fresh)) { Check $shop.task 'nobody would finish' }
+    }
+    if ($shop.inProgress) {
+        # What Windows does with an interrupted installation is proved in the
+        # lab. Here both answers must end well: it undoes it, or it refuses.
+        if (!$shop.settles) { if ($Settle) { return }; throw "Windows Installer: $Operation 1603" }
+        Change 'settle' { Undo-Package-Windows }
+    }
+    if ($Operation -eq 'previous' -and $shop.saved -in $shop.reg) { return }
+    if ($Operation -eq 'remove' -and 'new' -notin $shop.reg) { throw 'Windows Installer: remove 1605' }
+    try { Invoke-Package $Operation } catch { if ($shop.dark -or !$Settle) { throw } }
+}
+
+# ---- machine.ps1, pretended -------------------------------------------------
+function Write-SetupLog($Stage, $Failure) { $shop.log += "$Stage $(if ($Failure) { $Failure.Exception.Message })" }
+function Get-KitVersion { '0.2.0' }
+# By what is really there, not by what Windows has written down.
+function Get-Edition {
+    Light
+    $versions = @{ old = $shop.version; mid = $shop.version; new = '0.2.0' }
+    if ($shop.svc -and $shop.file) { return [pscustomobject]@{ Kind = 'service'; Version = $versions[$shop.file] } }
+    if (!$shop.svc -and $shop.file -eq 'old') { return [pscustomobject]@{ Kind = 'legacy'; Version = $shop.version } }
+    [pscustomobject]@{ Kind = $(if ($shop.svc -or $shop.file -or $shop.reg.Count) { 'broken' } else { 'absent' }); Version = '' }
+}
+function Get-Before {
+    Light
+    if ($shop.busy) { throw 'refused before any change' }
+    $now = Get-Edition
+    if ($now.Kind -eq 'broken') { $now.Kind = 'absent' }
+    [pscustomobject]@{ Kind = $now.Kind; Version = $now.Version; File = $shop.file; Paired = $shop.paired; Running = $shop.desktop }
+}
+function New-SetupState($Version, $Before) { [pscustomobject]@{ Version = $Version; Before = $Before; Phase = ''; Later = $false } }
+function Save-State($State) { $copy = $State | ConvertTo-Json -Depth 5; Change 'state' { $shop.state = $copy } }
+function Read-State { Light; if ($shop.state) { $shop.state | ConvertFrom-Json } }
+function Save-Previous($Before) { Change 'copy' { $shop.saved = $shop.file; $shop.exeCopy = $shop.file } }
+function Save-StationCopy($Before) { Change 'history-copy' { } }
+function Assert-StationKept([switch]$Restored) { Light; if ($shop.fault -eq 'history') { throw 'station changed' } }
+function Register-Resume { Change 'task' { $shop.task = $true } }
+function Unregister-Resume { Change 'untask' { $shop.task = $false } }
+function Start-Notice($Before) { Change 'notice' { $shop.notice = 'instalando' } }
+function Set-Notice($Text) { if (!$shop.dark) { $shop.notice = $Text } }
+function Wait-PrintersQuiet { Light; if ($shop.fault -eq 'quiet') { throw 'Printers are busy.' } }
+function Get-InstallerState { Light; if ($shop.msiexec) { 'busy' } elseif ($shop.inProgress) { 'suspended' } else { 'idle' } }
+function Test-InstallerStuck { Light; $false }
+function Clear-Installer([switch]$Now) { Light; $shop.msiexec = $false }
+function Stop-OldProgram($Before) { Change 'close' { $shop.desktop = $false } }
+function Test-OldRunning { Light; $shop.desktop }
+function Test-OldReady($Before) { Light; $shop.file -eq $Before.File -and !$shop.svc -and $shop.acl -eq 'cashier' }
+function Test-NewRegistered($State) { Light; 'new' -in $shop.reg }
+function Test-PreviousRegistered($Before) { Light; $Before.File -in $shop.reg }
+function Repair-OldProgram($Before) {
+    Change 'hand-service' { $shop.svc = $false; $shop.running = $false }
+    Change 'hand-file' { $shop.file = $shop.exeCopy }
+    Change 'hand-owner' { $shop.acl = 'cashier' }
 }
 function Assert-ServiceHealthy($Version, $Paired) {
     Light
-    if (!$shop.service -or $shop.version -ne $Version) { throw 'no service' }
-    if ($Version -eq '0.2.0' -and !$shop.healthy) { throw 'unhealthy' }
+    if (!(Test-NewPrints)) { throw 'unhealthy' }
+    if ((Get-Edition).Version -ne $Version) { throw 'another version' }
 }
-function Assert-StationKept([switch]$Restored) { if ($shop.fail -eq 'station') { throw 'station changed' } }
-function Remove-OldStart { Change 'old-start' { $shop.oldStart = $false } }
-function Restore-OldStart { Change 'old-start-back' { $shop.oldStart = $true } }
-function Restore-OldProgram($Before) { if ($shop.signedIn) { Change 'desktop' { $shop.desktop = $true } } }
-
-# After a cut the computer starts, someone signs in and the task runs until it is done.
-function Restart-Shop {
-    $shop.dark = $false; $shop.cutAt = 0; $shop.fail = ''
-    if ($shop.kind -eq 'legacy' -and $shop.oldStart) { $shop.desktop = $true }
-    for ($i = 0; $i -lt 5 -and $shop.resume; $i++) { try { Invoke-Resume | Out-Null } catch { } }
-}
-function Assert-OneProgram($why) {
-    Check (!$shop.both) "$why printed twice"
-    Check ($shop.desktop -xor $shop.service) "$why desktop=$($shop.desktop) service=$($shop.service)"
-    Check (!$shop.resume) "$why task left behind"
-    Check (($shop.kind -eq 'service' -and $shop.owner -eq 'service') -or ($shop.kind -eq 'legacy' -and $shop.owner -eq 'cashier')) "$why owner"
+function Remove-OldStart { Change 'old-start' { $shop.runCopy = $shop.runCopy -or $shop.run; $shop.run = $false } }
+function Restore-OldStart { Change 'old-start-back' { if ($shop.runCopy) { $shop.run = $true } } }
+function Restore-OldProgram($Before) {
+    Light
+    if (!$Before.Running -or $shop.desktop) { return }
+    if (!$shop.signedIn) { return }
+    Change 'open' { if ($shop.file -eq 'old') { $shop.desktop = $true } }
+    if (!(Test-OldPrints)) { throw 'The previous program did not open.' }
 }
 
+# ---- the power comes back ---------------------------------------------------
+# Windows starts the service, DAYANA signs in, and the task runs once: that is
+# the first minute.
+function Restart-Shop([int]$Minutes = 1) {
+    $shop.dark = $false; $shop.cutAt = 0; $shop.throwAt = 0; $shop.steps = 0
+    if ($shop.svc -and $shop.file) { $shop.running = $true }
+    if ($shop.signedIn -and $shop.run -and $shop.file -eq 'old') { $shop.desktop = $true }
+    Watch
+    Step-Minutes $Minutes
+}
+function Step-Minutes([int]$Minutes) {
+    for ($i = 0; $i -lt $Minutes -and $shop.task; $i++) { try { [void](Invoke-Resume) } catch { if ($shop.dark) { return } } }
+}
+function Assert-SomebodyPrints([string]$Why) {
+    Check (!$shop.two) "$Why`: two programs printed"
+    $who = Get-Who
+    if ($shop.signedIn) { Check ($who -in 'old', 'new') "$Why`: who prints? «$who» file=$($shop.file) svc=$($shop.svc) acl=$($shop.acl) desktop=$($shop.desktop) phase=$(if ($shop.state) { ($shop.state | ConvertFrom-Json).Phase }) log=$($shop.log -join ' / ')" }
+    # Nobody signed in: the service, or the previous one opens at the next sign-in.
+    else { Check ($who -eq 'new' -or ($shop.run -and $shop.file -eq 'old' -and $shop.acl -eq 'cashier' -and !$shop.svc)) "$Why`: nothing would open at the next sign-in, log=$($shop.log -join ' / ')" }
+    $who
+}
+
+# ==== 1. The good day and the plain bad days ==================================
 foreach ($version in '0.1.7', '0.1.8', '0.1.9') {
     New-Shop 'legacy' $version
     Check ((Invoke-Setup) -eq 'done')
-    Assert-OneProgram $version
-    Check ($shop.service -and !$shop.oldStart -and $shop.notice -eq 'listo' -and (Read-State).Phase -eq 'done')
+    Check ((Assert-SomebodyPrints $version) -eq 'new' -and !$shop.run -and !$shop.task -and $shop.notice -eq 'listo' -and (Read-State).Phase -eq 'done')
     Check ((Invoke-Setup) -eq 'already')
 }
 New-Shop 'absent' '' $false
-Check ((Invoke-Setup) -eq 'done' -and $shop.service)
+Check ((Invoke-Setup) -eq 'done' -and (Get-Who) -eq 'new')
 New-Shop 'absent' '' $false; $shop.healthy = $false
-Check ((Invoke-Setup) -eq 'returned' -and $shop.kind -eq 'absent' -and !$shop.resume)
-
-# A refusal before starting leaves no trace at all.
+Check ((Invoke-Setup) -eq 'returned' -and (Get-Edition).Kind -eq 'absent' -and !$shop.task)
 New-Shop; $shop.busy = $true
 try { Invoke-Setup; throw 'accepted' } catch { Check ($_.Exception.Message -like 'refused*') }
-Check ($shop.desktop -and $shop.steps -eq 0 -and !$shop.resume -and !$shop.notice)
-
-foreach ($fault in 'quiet', 'stop', 'install', 'station') {
-    New-Shop; $shop.fail = $fault
-    if ($fault -eq 'station') {
-        # The way back also checks the station, so the task has to insist.
-        try { Invoke-Setup | Out-Null; throw 'accepted' } catch { Check ($_.Exception.Message -eq 'station changed') }
-        Check $shop.resume; Restart-Shop
-    } else { Check ((Invoke-Setup) -eq 'returned') $fault }
-    Assert-OneProgram $fault
-    Check ($shop.kind -eq 'legacy' -and $shop.oldStart -and $shop.notice -eq 'regreso') $fault
-}
+Check ($shop.desktop -and $shop.steps -eq 0 -and !$shop.task)
 New-Shop; $shop.healthy = $false
-Check ((Invoke-Setup) -eq 'returned'); Assert-OneProgram 'unhealthy'
-Check ($shop.kind -eq 'legacy' -and $shop.version -eq '0.1.9' -and $shop.oldStart)
-# Nobody signed in: the previous version waits for its own logon entry.
-New-Shop; $shop.healthy = $false; $shop.signedIn = $false
-Check ((Invoke-Setup) -eq 'returned' -and $shop.oldStart -and $shop.kind -eq 'legacy')
-# Cleaning up is never a reason to take down a program that prints.
-New-Shop; $shop.fail = 'old-start'
-Check ((Invoke-Setup) -eq 'done' -and $shop.service -and 'old-start-kept' -in $shop.log)
-
-$cuts = 0
-foreach ($healthy in $true, $false) {
-    for ($at = 1; $at -lt 60; $at++) {
-        New-Shop; $shop.healthy = $healthy; $shop.cutAt = $at
-        $finished = $false
-        try { Invoke-Setup | Out-Null; $finished = $true } catch { Check ($_.Exception.Message -eq 'power') "$at $($_.Exception.Message)" }
-        if ($finished) { break }
-        $cuts++
-        Restart-Shop
-        Assert-OneProgram "power cut $at healthy=$healthy"
-        if (!$healthy) { Check ($shop.kind -eq 'legacy') "kept an unhealthy program after cut $at" }
-    }
-    Check $finished 'never reached the end'
-}
-Check ($cuts -ge 30) $cuts
-
-# Weeks later a person can still ask for the previous version.
-New-Shop; Invoke-Setup | Out-Null
-Check ((Invoke-GoBack) -eq 'returned'); Assert-OneProgram 'go back'
-Check ($shop.kind -eq 'legacy' -and $shop.oldStart)
-try { Invoke-GoBack; throw 'twice' } catch { Check ($_.Exception.Message -like 'There is no previous*') }
-# From an earlier service, back to that service.
+Check ((Invoke-Setup) -eq 'returned' -and (Assert-SomebodyPrints 'unhealthy') -eq 'old' -and !$shop.task -and $shop.run -and $shop.notice -eq 'regreso')
 New-Shop 'service' '0.1.99'; $shop.healthy = $false
-Check ((Invoke-Setup) -eq 'returned' -and $shop.service -and $shop.version -eq '0.1.99')
-Write-Host "Setup flow passed; $cuts power cuts"
+Check ((Invoke-Setup) -eq 'returned' -and (Assert-SomebodyPrints 'earlier service') -eq 'new' -and $shop.version -eq '0.1.99' -and $shop.file -eq 'mid')
+
+# ==== 2. If this throws, who prints? ==========================================
+# Every named step fails for ever, forward and on the way back.
+$faults = 'state', 'copy', 'history-copy', 'history', 'task', 'untask', 'notice', 'quiet', 'close', 'old-start', 'old-start-back', 'settle',
+    'install-begin', 'install-copy', 'install-owner', 'install-start', 'install-commit',
+    'remove-begin', 'remove-owner', 'remove-commit', 'previous-begin', 'previous-copy', 'previous-commit', 'hand-service'
+foreach ($healthy in $true, $false) {
+    foreach ($fault in $faults) {
+        New-Shop; $shop.healthy = $healthy; $shop.fault = $fault
+        try { [void](Invoke-Setup) } catch { }
+        Step-Minutes 1
+        [void](Assert-SomebodyPrints "$fault always fails, healthy=$healthy")
+    }
+}
+# The disk fills up in the middle: nothing more can be written down.
+foreach ($healthy in $true, $false) { foreach ($step in 'close', 'install-commit') {
+    New-Shop; $shop.healthy = $healthy; $shop.fullAfter = $step
+    try { [void](Invoke-Setup) } catch { }
+    [void](Assert-SomebodyPrints "disk full after $step, healthy=$healthy")
+} }
+# One failure at each single point, whatever it is.
+$single = 0
+foreach ($healthy in $true, $false) {
+    for ($at = 1; ; $at++) {
+        New-Shop; $shop.healthy = $healthy; $shop.throwAt = $at
+        try { [void](Invoke-Setup) } catch { }
+        if ($shop.steps -lt $at) { break }
+        $single++
+        Step-Minutes 1
+        [void](Assert-SomebodyPrints "one fault at $at ($($shop.trace[$at - 1])), healthy=$healthy")
+    }
+}
+
+# ==== 3. One cut at every step, inside Windows Installer too ==================
+$cuts = 0; $rows = @()
+foreach ($healthy in $true, $false) { foreach ($settles in $true, $false) { foreach ($signedIn in $true, $false) {
+    for ($at = 1; ; $at++) {
+        New-Shop; $shop.healthy = $healthy; $shop.settles = $settles; $shop.cutAt = $at
+        try { [void](Invoke-Setup) } catch { }
+        if (!$shop.dark) { break }
+        $where = $shop.trace[-1]
+        $shop.signedIn = $signedIn
+        Restart-Shop
+        $cuts++
+        $who = Assert-SomebodyPrints "cut $at ($where), healthy=$healthy settles=$settles signedIn=$signedIn"
+        # Nobody signed in, and Windows was working: finish, do not wait for DAYANA.
+        if ($healthy -and $settles -and !$signedIn -and $where -match '(before|after) install-') { Check ($who -eq 'new' -or $where -eq 'before install-begin') "cut $at ($where): $who waits for a person" }
+        if ($healthy -and $settles -and $signedIn) { $rows += [pscustomobject]@{ Cut = $where; Prints = $who } }
+        # And it ends: no task that repeats for ever.
+        Step-Minutes 3
+        Check (!$shop.task) "cut $at ($where): the task never ends, log=$($shop.log -join ' / ')"
+        # Running the installer again always works.
+        if ($healthy -and $settles -and $signedIn) {
+            Check ((Invoke-Setup) -in 'done', 'already') "cut $at ($where): the second run"
+            Check ((Assert-SomebodyPrints "second run after $where") -eq 'new')
+        }
+    }
+} } }
+
+# ==== 4. The lights go out again while it recovers ============================
+$double = 0
+foreach ($healthy in $true, $false) { foreach ($settles in $true, $false) {
+    for ($first = 1; ; $first += 3) {
+        New-Shop; $shop.healthy = $healthy; $shop.settles = $settles; $shop.cutAt = $first
+        try { [void](Invoke-Setup) } catch { }
+        if (!$shop.dark) { break }
+        $disk1 = $shop.Clone()
+        for ($second = 1; ; $second++) {
+            $script:shop = $disk1.Clone(); $shop.log = @(); $shop.trace = @()
+            $shop.dark = $false; $shop.steps = 0; $shop.cutAt = $second
+            if ($shop.svc -and $shop.file) { $shop.running = $true }
+            if ($shop.run -and $shop.file -eq 'old') { $shop.desktop = $true }
+            Step-Minutes 1
+            if (!$shop.dark) { break }
+            Restart-Shop
+            $double++
+            [void](Assert-SomebodyPrints "cut $first and again $second ($($shop.trace[-1])), healthy=$healthy settles=$settles")
+        }
+    }
+} }
+
+# ==== 5. Weeks later somebody asks for the previous version ===================
+foreach ($signedIn in $true, $false) {
+    New-Shop; [void](Invoke-Setup); $shop.signedIn = $signedIn
+    Check ((Invoke-GoBack) -eq 'returned' -and $shop.run -and !$shop.task -and $shop.file -eq 'old')
+    [void](Assert-SomebodyPrints "go back signedIn=$signedIn")
+    if ($signedIn) { try { Invoke-GoBack; throw 'twice' } catch { Check ($_.Exception.Message -like 'No hay una*') $_.Exception.Message } }
+}
+New-Shop; [void](Invoke-Setup); $shop.fault = 'quiet'
+try { Invoke-GoBack; throw 'accepted' } catch { Check ($_.Exception.Message -eq 'Printers are busy.') }
+Check ((Assert-SomebodyPrints 'go back while printing') -eq 'new' -and (Read-State).Phase -eq 'done')
+$back = 0
+foreach ($settles in $true, $false) {
+    for ($at = 1; ; $at++) {
+        New-Shop; [void](Invoke-Setup); $shop.settles = $settles; $shop.steps = 0; $shop.trace = @(); $shop.cutAt = $at
+        try { [void](Invoke-GoBack) } catch { }
+        if (!$shop.dark) { break }
+        Restart-Shop
+        $back++
+        [void](Assert-SomebodyPrints "go back, cut $at ($($shop.trace[-1])), settles=$settles")
+    }
+}
+if ($Table) { $rows | Format-Table -AutoSize | Out-String | Write-Host }
+Write-Host "Setup flow passed; $cuts power cuts, $double double cuts, $back cuts going back, $single single faults, $($faults.Count) steps that always fail"

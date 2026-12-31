@@ -1,59 +1,78 @@
-# The order of the installation. Everything that touches Windows is in
+﻿# The order of the installation. Everything that touches Windows is in
 # machine.ps1, so the whole flow is tested with a power cut at every step.
 #
-# One rule: from the first change until the end there is always a task that
-# finishes the job, forward or back, without anybody in front of the computer.
+# One rule above all others: at any moment, after any failure, ONE program
+# prints, without anybody at the keyboard, and nothing waits for ever.
+# So on the way back the previous program opens first. What can be checked,
+# tidied or written down comes later and can only be reported.
 
 function Set-Phase($State, [string]$Phase) {
     $State.Phase = $Phase
-    Save-State $State
     Write-SetupLog $Phase
+    Save-State $State
+}
+# For everything that must not decide whether the shop prints.
+function Try-Step([string]$Name, [scriptblock]$Action) {
+    try { [void](. $Action) } catch { Write-SetupLog "problem-$Name" $_ }
 }
 
 function Complete-Setup($State) {
-    # Only a healthy program gets here. What is left cannot take printing down.
-    try { Remove-OldStart } catch { Write-SetupLog 'old-start-kept' $_ }
-    Set-Phase $State 'done'
+    # Only a healthy program gets here. Nothing below can take printing down.
+    Try-Step 'state' { Set-Phase $State 'done' }
+    Try-Step 'old-start' { Remove-OldStart }
     Set-Notice 'listo'
-    Unregister-Resume
+    Try-Step 'task' { Unregister-Resume }
+}
+
+# The normal way back: Windows Installer removes one and installs the other.
+function Undo-Package($State) {
+    $before = $State.Before
+    Clear-Installer
+    if ((Get-InstallerState) -eq 'suspended') {
+        # Windows first undoes the installation that the power cut interrupted.
+        Invoke-Msi $(if ($before.Kind -eq 'absent') { 'install' } else { 'previous' }) -Settle
+    }
+    if (Test-NewRegistered $State) { Invoke-Msi 'remove' }
+    if ($before.Kind -ne 'absent' -and !(Test-PreviousRegistered $before)) { Invoke-Msi 'previous' }
 }
 
 function Undo-Setup($State) {
-    if ($State.Phase -ne 'returning') { Set-Phase $State 'returning' }
-    Wait-InstallerIdle
     $before = $State.Before
-    $now = Get-Edition
-    if ($now.Kind -eq 'service' -and $now.Version -eq $State.Version) {
-        Invoke-Msi 'remove'
-        $now = Get-Edition
+    if ($State.Phase -ne 'returning') { Try-Step 'state' { Set-Phase $State 'returning' } }
+    if ($before.Kind -eq 'legacy') {
+        if (!(Test-OldReady $before)) { Try-Step 'package' { Undo-Package $State } }
+        # Windows Installer could not, or not completely: by hand, piece by piece.
+        if (!(Test-OldReady $before)) { Try-Step 'by-hand' { Repair-OldProgram $before } }
+        Try-Step 'old-start' { Restore-OldStart }
+        # The only step that may stop here, and then the task tries again.
+        Restore-OldProgram $before
+        Try-Step 'check' {
+            $now = Get-Edition
+            if ($now.Kind -ne 'legacy' -or $now.Version -ne $before.Version) { throw "Windows shows $($now.Kind) $($now.Version)" }
+            if ($before.Paired -and !$State.Later) { Assert-StationKept -Restored }
+        }
+    } else {
+        Try-Step 'package' { Undo-Package $State }
+        if ($before.Kind -eq 'service') { Assert-ServiceHealthy $before.Version $before.Paired }
+        elseif (Test-NewRegistered $State) { throw 'The new program is still installed.' }
     }
-    if ($now.Kind -eq 'absent' -and $before.Kind -ne 'absent') {
-        Invoke-Msi 'previous'
-        $now = Get-Edition
-    }
-    if ($now.Kind -ne $before.Kind -or $now.Version -ne $before.Version) { throw 'The previous version is not back yet.' }
-    if ($before.Kind -ne 'absent') {
-        if ((Get-ProgramHash) -ne $before.Hash) { throw 'The previous program is not the same file.' }
-        if ($before.Paired -and !$State.Later) { Assert-StationKept -Restored:($before.Kind -eq 'legacy') }
-    }
-    if ($State.Later) { Restore-OldStart }
-    if ($before.Kind -eq 'legacy') { Restore-OldProgram $before }
-    if ($before.Kind -eq 'service') { Assert-ServiceHealthy $before.Version $before.Paired }
-    Set-Phase $State 'returned'
+    Try-Step 'state' { Set-Phase $State 'returned' }
     Set-Notice 'regreso'
-    Unregister-Resume
+    Try-Step 'task' { Unregister-Resume }
 }
 
 function Test-NewProgram($State) {
     Assert-ServiceHealthy $State.Version $State.Before.Paired
-    if ($State.Before.Paired) { Assert-StationKept }
+    # Healthy, connected and with its station: a difference in the history is
+    # something to read in the log, not a reason to stop a shop that prints.
+    if ($State.Before.Paired) { Try-Step 'history' { Assert-StationKept } }
 }
 
 function Invoke-Setup {
     $version = Get-KitVersion
-    $before = Get-Edition
-    if ($before.Kind -eq 'service' -and [version]$before.Version -ge [version]$version) {
-        Assert-ServiceHealthy $before.Version $null
+    $now = Get-Edition
+    if ($now.Kind -eq 'service' -and [version]$now.Version -ge [version]$version) {
+        Assert-ServiceHealthy $now.Version $null
         return 'already'
     }
     # Everything that can say no does it here, before any change.
@@ -63,12 +82,14 @@ function Invoke-Setup {
     Set-Phase $state 'prepared'
     Register-Resume
     try {
-        Start-Notice $before
+        Try-Step 'notice' { Start-Notice $before }
         Wait-PrintersQuiet
         Set-Phase $state 'installing'
         Stop-OldProgram $before
+        # Closed first, so that no ticket changes while it is copied.
+        Try-Step 'history-copy' { Save-StationCopy $before }
         Invoke-Msi 'install'
-        Set-Phase $state 'checking'
+        Try-Step 'state' { Set-Phase $state 'checking' }
         Test-NewProgram $state
     } catch {
         Write-SetupLog 'failed' $_
@@ -79,16 +100,30 @@ function Invoke-Setup {
     return 'done'
 }
 
+# Runs when the computer starts and every minute, until there is an end.
 function Invoke-Resume {
     $state = Read-State
     if (!$state -or $state.Phase -in 'done', 'returned') { Unregister-Resume; return 'nothing' }
-    # Windows Installer finishes or undoes its own work after a power cut.
-    if (!(Test-InstallerIdle)) { return 'wait' }
-    $now = Get-Edition
-    if ($state.Phase -ne 'returning' -and $now.Kind -eq 'service' -and $now.Version -eq $state.Version) {
-        $healthy = $false
-        try { Test-NewProgram $state; $healthy = $true } catch { Write-SetupLog 'failed' $_ }
-        if ($healthy) { Complete-Setup $state; return 'done' }
+    if ((Get-InstallerState) -eq 'busy') {
+        # Really alive, and it has a limit.
+        if (!(Test-InstallerStuck)) { return 'wait' }
+        Clear-Installer -Now
+    }
+    if ($state.Phase -eq 'installing' -and (Get-InstallerState) -eq 'suspended' -and !(Test-OldRunning)) {
+        # The power was cut inside Windows Installer. Once, and only once, go
+        # forward: the new program prints without anybody signing in.
+        Try-Step 'finish' {
+            Set-Phase $state 'finishing'
+            Invoke-Msi 'install'
+        }
+    }
+    if ($state.Phase -ne 'returning' -and (Get-InstallerState) -eq 'idle') {
+        $now = Get-Edition
+        if ($now.Kind -eq 'service' -and $now.Version -eq $state.Version) {
+            $healthy = $false
+            try { Test-NewProgram $state; $healthy = $true } catch { Write-SetupLog 'failed' $_ }
+            if ($healthy) { Complete-Setup $state; return 'done' }
+        }
     }
     Undo-Setup $state
     return 'returned'
@@ -97,11 +132,12 @@ function Invoke-Resume {
 # Only when a person asks for it, days later. Never by itself.
 function Invoke-GoBack {
     $state = Read-State
-    if (!$state -or $state.Phase -ne 'done' -or $state.Before.Kind -eq 'absent') { throw 'There is no previous version to go back to.' }
+    if (!$state -or $state.Phase -ne 'done' -or $state.Before.Kind -ne 'legacy') { throw 'No hay una versión anterior para volver.' }
+    Wait-PrintersQuiet
     $state.Later = $true
     Set-Phase $state 'returning'
     Register-Resume
-    Start-Notice $state.Before
+    Try-Step 'notice' { Start-Notice $state.Before }
     Undo-Setup $state
     return 'returned'
 }

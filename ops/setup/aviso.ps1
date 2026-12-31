@@ -44,12 +44,14 @@ function Set-NoticeWord($Form, [string]$Word) {
 }
 
 if ($Picture) {
-    $form = New-NoticeForm (New-Object Drawing.Rectangle(0, 0, 1366, 768)) $Word
-    $bitmap = New-Object Drawing.Bitmap(1366, 768)
+    # Windows does not draw a window larger than the screen.
+    $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $form = New-NoticeForm $screen $Word
+    $bitmap = New-Object Drawing.Bitmap($screen.Width, $screen.Height)
     # The labels only exist for Windows once the form has been shown.
     $form.Show()
     [Windows.Forms.Application]::DoEvents()
-    $form.DrawToBitmap($bitmap, (New-Object Drawing.Rectangle(0, 0, 1366, 768)))
+    $form.DrawToBitmap($bitmap, (New-Object Drawing.Rectangle(0, 0, $screen.Width, $screen.Height)))
     $bitmap.Save($Picture, [Drawing.Imaging.ImageFormat]::Png)
     $bitmap.Dispose(); $form.Dispose()
     return

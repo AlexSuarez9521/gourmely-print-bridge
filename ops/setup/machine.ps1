@@ -5,6 +5,8 @@ $NoticeRoot = 'C:\Program Files\GourmelyPrint Aviso'
 $ProgramExe = 'C:\Program Files\GourmelyPrint Bridge\print-bridge.exe'
 $StationConfig = 'C:\ProgramData\GourmelyPrint\config.json'
 $PowerShellExe = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
+# Outside the folder, so that the folder can be replaced while it is held.
+$LockFile = 'C:\Program Files\GourmelyPrint Setup.lock'
 $MsiExec = 'C:\Windows\System32\msiexec.exe'
 $ResumeTask = 'GourmelyPrint Setup'
 $NoticeTask = 'GourmelyPrint Aviso'
@@ -17,7 +19,10 @@ function Write-SetupLog([string]$Stage, $Failure = $null) {
         if ($Failure) {
             $row += " line=$($Failure.InvocationInfo.ScriptLineNumber) " + ($Failure.Exception.Message -replace '\s+', ' ')
         }
-        [IO.File]::AppendAllText((Join-Path $SetupRoot 'setup.log'), $row + [Environment]::NewLine)
+        $path = Join-Path $SetupRoot 'setup.log'
+        # The task can insist for days. A full disk helps nobody.
+        if ([IO.File]::Exists($path) -and (Get-Item -LiteralPath $path).Length -gt 1MB) { return }
+        [IO.File]::AppendAllText($path, $row + [Environment]::NewLine)
     } catch { return }
 }
 
@@ -31,50 +36,82 @@ function Get-KitVersion {
 function New-SetupState([string]$Version, $Before) {
     [pscustomobject]@{ Version = $Version; Before = $Before; Phase = ''; Later = $false }
 }
-function Save-State($State) {
-    $path = Join-Path $SetupRoot 'state.json'
-    $bytes = [Text.Encoding]::UTF8.GetBytes(($State | ConvertTo-Json -Depth 5 -Compress))
-    $file = [IO.File]::Open("$path.new", 'Create', 'Write', 'None')
+function Write-Whole([string]$Path, [string]$Text) {
+    $bytes = [Text.Encoding]::UTF8.GetBytes($Text)
+    $file = [IO.File]::Open("$Path.new", 'Create', 'Write', 'None')
     try { $file.Write($bytes, 0, $bytes.Length); $file.Flush($true) } finally { $file.Dispose() }
-    if ([IO.File]::Exists($path)) { [IO.File]::Replace("$path.new", $path, [NullString]::Value) }
-    else { [IO.File]::Move("$path.new", $path) }
+    if ([IO.File]::Exists($Path)) { [IO.File]::Replace("$Path.new", $Path, [NullString]::Value) }
+    else { [IO.File]::Move("$Path.new", $Path) }
+}
+function Save-State($State) {
+    $text = $State | ConvertTo-Json -Depth 5 -Compress
+    # What there was before never changes again: a second copy of it.
+    if ($State.Phase -eq 'prepared') { Write-Whole (Join-Path $SetupRoot 'state-first.json') $text }
+    Write-Whole (Join-Path $SetupRoot 'state.json') $text
 }
 function Read-State {
     $path = Join-Path $SetupRoot 'state.json'
-    if ([IO.File]::Exists($path)) { [IO.File]::ReadAllText($path) | ConvertFrom-Json }
+    if (![IO.File]::Exists($path)) { return }
+    try {
+        $state = [IO.File]::ReadAllText($path) | ConvertFrom-Json
+        if (!$state.Before.Kind -or !$state.Phase) { throw 'Incomplete state.' }
+        return $state
+    } catch { Write-SetupLog 'state-damaged' $_ }
+    # A disk can lose the last thing written when the power goes.
+    $state = [IO.File]::ReadAllText((Join-Path $SetupRoot 'state-first.json')) | ConvertFrom-Json
+    $state.Phase = 'installing'
+    $state
+}
+
+# One at a time: the person's window, a second double click, or the task.
+function Enter-Setup {
+    try { [IO.File]::Open($LockFile, 'OpenOrCreate', 'ReadWrite', 'None') } catch { return }
 }
 
 # ---- what is installed ------------------------------------------------------
 function Get-Registration {
-    $found = @(foreach ($item in Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall') {
+    foreach ($item in Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall') {
         if ($item.GetValue('DisplayName') -eq 'GourmelyPrint Bridge') {
-            [pscustomobject]@{ Code = $item.PSChildName; Version = [string]$item.GetValue('DisplayVersion') }
+            [pscustomobject]@{ Code = $item.PSChildName; Version = (([string]$item.GetValue('DisplayVersion') -split '\.')[0..2] -join '.') }
         }
-    })
-    if ($found.Count -gt 1) { throw 'GourmelyPrint aparece instalado dos veces. Escribe a soporte.' }
-    $found
-}
-function Get-Edition {
-    $registered = @(Get-Registration)
-    $service = @(Get-CimInstance Win32_Service -Filter "Name='GourmelyPrint'")
-    if (!$registered.Count) {
-        if ($service.Count) { throw 'Hay un servicio GourmelyPrint sin programa instalado. Escribe a soporte.' }
-        return [pscustomobject]@{ Kind = 'absent'; Version = '' }
     }
-    $version = ($registered[0].Version -split '\.')[0..2] -join '.'
-    if ($service.Count) { return [pscustomobject]@{ Kind = 'service'; Version = $version } }
-    [pscustomobject]@{ Kind = 'legacy'; Version = $version }
 }
+function Get-PrintService { Get-CimInstance Win32_Service -Filter "Name='GourmelyPrint'" }
+function Get-FileVersion {
+    if (![IO.File]::Exists($ProgramExe)) { return }
+    $text = [string][Diagnostics.FileVersionInfo]::GetVersionInfo($ProgramExe).FileVersion
+    if ($text -match '^\d+\.\d+\.\d+') { return $Matches[0] }
+    $registered = @(Get-Registration)
+    if ($registered.Count -eq 1) { return $registered[0].Version }
+    throw 'No se pudo leer la versión de GourmelyPrint. Escribe a soporte.'
+}
+# By what is really there. After a power cut the list of installed programs can
+# show none or two, and the shop still has one program that prints.
+function Get-Edition {
+    $version = Get-FileVersion
+    $service = Get-PrintService
+    if ($service -and $version) { return [pscustomobject]@{ Kind = 'service'; Version = $version } }
+    if (!$service -and $version -and [version]$version -lt [version]'0.2.0') { return [pscustomobject]@{ Kind = 'legacy'; Version = $version } }
+    [pscustomobject]@{ Kind = $(if ($service -or $version -or @(Get-Registration).Count) { 'broken' } else { 'absent' }); Version = '' }
+}
+function Test-NewRegistered($State) { @(Get-Registration | Where-Object { $_.Version -eq $State.Version }).Count -gt 0 }
+function Test-PreviousRegistered($Before) { @(Get-Registration | Where-Object { $_.Version -eq $Before.Version }).Count -gt 0 }
 function Get-ProgramHash { (Get-FileHash -LiteralPath $ProgramExe -Algorithm SHA256).Hash }
 
+# The new program has the same path; its two processes say what they are.
+function Get-DesktopRows {
+    @(Get-CimInstance Win32_Process -Filter "Name='print-bridge.exe'" |
+        Where-Object { $_.ExecutablePath -eq $ProgramExe -and $_.CommandLine -notmatch '--(service|engine|status|connect)\b' })
+}
 function Get-OldProgram {
-    $rows = @(Get-CimInstance Win32_Process -Filter "Name='print-bridge.exe'" | Where-Object { $_.ExecutablePath -eq $ProgramExe })
+    $rows = @(Get-DesktopRows)
     if ($rows.Count -gt 1) { throw 'GourmelyPrint está abierto en dos sesiones de Windows. Deja abierta solo la de la caja.' }
     if (!$rows.Count) { return }
     $owner = Invoke-CimMethod -InputObject $rows[0] -MethodName GetOwnerSid
     if ($owner.ReturnValue -ne 0) { throw 'No se pudo comprobar qué usuario tiene abierto GourmelyPrint.' }
     [pscustomobject]@{ Id = [int]$rows[0].ProcessId; Session = [int]$rows[0].SessionId; Sid = [string]$owner.Sid }
 }
+function Test-OldRunning { (Get-Edition).Kind -eq 'legacy' -and @(Get-DesktopRows).Count -gt 0 }
 function Test-Listening([int]$Id) {
     @(Get-NetTCPConnection -State Listen -LocalPort 8181 -ErrorAction SilentlyContinue | Where-Object { $_.OwningProcess -eq $Id }).Count -eq 1
 }
@@ -104,13 +141,19 @@ function Test-ServerReachable {
 
 # ---- before any change ------------------------------------------------------
 function Get-Before {
+    if (Get-ScheduledTask | Where-Object { $_.TaskName -like 'GourmelyPrint-Trial*' }) {
+        throw 'Queda una tarea de la prueba supervisada, que podría deshacer esta instalación. Quítala primero.'
+    }
     $edition = Get-Edition
+    # Remains of something that did not print anyway: install over them.
+    if ($edition.Kind -eq 'broken') { Write-SetupLog 'remains-found'; $edition.Kind = 'absent' }
     if ($edition.Kind -eq 'legacy' -and $edition.Version -notin '0.1.7', '0.1.8', '0.1.9') {
         throw "La versión instalada es $($edition.Version). Primero hay que actualizarla a la 0.1.7 o posterior."
     }
     if ((Get-CimInstance Win32_OperatingSystem).OSArchitecture -notmatch '64') { throw 'Este programa necesita Windows de 64 bits.' }
     if ((Get-PSDrive C).Free -lt 500MB) { throw 'Falta espacio en el disco C. Libera al menos 500 MB.' }
-    if (!(Test-InstallerIdle)) { throw 'Windows está instalando otro programa. Espera a que termine y vuelve a intentarlo.' }
+    # Only a living one. The next installation clears what a power cut left.
+    if ((Get-InstallerState) -eq 'busy') { throw 'Windows está instalando otro programa. Espera a que termine y vuelve a intentarlo.' }
     # The service has no user, so it does not see printers that belong to one.
     $shared = @(Get-UserHives '\Printers\Connections' | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { Get-ChildItem -LiteralPath $_ })
     if ($shared.Count) {
@@ -135,6 +178,7 @@ function Get-Before {
         Running = [bool]$program; Listening = $listening
         Id = $(if ($program) { $program.Id } else { 0 })
         Sid = $(if ($program) { $program.Sid } else { '' })
+        Printers = @(Get-Printer | Where-Object { $_.Type -eq 'Local' }).Count
     }
 }
 
@@ -142,10 +186,18 @@ function Get-Before {
 # touching anything, that this copy contains the very program that is running.
 function Save-Previous($Before) {
     if ($Before.Kind -eq 'absent') { return }
-    $code = (@(Get-Registration))[0].Code
-    $installer = New-Object -ComObject WindowsInstaller.Installer
-    $cached = $installer.GetType().InvokeMember('ProductInfo', 'GetProperty', $null, $installer, @($code, 'LocalPackage'))
-    [void][Runtime.InteropServices.Marshal]::ReleaseComObject($installer)
+    # The program itself, for the day on which Windows Installer cannot help.
+    $spare = Join-Path $SetupRoot 'anterior.exe'
+    [IO.File]::Copy($ProgramExe, $spare, $true)
+    if ((Get-FileHash -LiteralPath $spare -Algorithm SHA256).Hash -ne $Before.Hash) { throw 'No se pudo copiar el programa anterior. No se cambió nada.' }
+    $cached = $null
+    foreach ($row in @(Get-Registration)) {
+        try {
+            $installer = New-Object -ComObject WindowsInstaller.Installer
+            $cached = $installer.GetType().InvokeMember('ProductInfo', 'GetProperty', $null, $installer, @($row.Code, 'LocalPackage'))
+            [void][Runtime.InteropServices.Marshal]::ReleaseComObject($installer)
+        } catch { Write-SetupLog 'no-cached-package' $_ }
+    }
     # A cleaned-up Windows can lose it. The kit can then bring the same package.
     $sources = @($cached) + @(Get-ChildItem -LiteralPath $SetupRoot -Filter 'respaldo-*.msi' | ForEach-Object { $_.FullName })
     $same = $false
@@ -155,11 +207,13 @@ function Save-Previous($Before) {
         if (Test-PackageImage $Before.Hash) { $same = $true; break }
     }
     if (!$same) { throw 'No se pudo preparar el regreso a la versión anterior. No se cambió nada.' }
-    if ($Before.Paired -and $Before.Kind -eq 'legacy') {
-        $history = Join-Path $SetupRoot 'history.dpapi'
-        if ([IO.File]::Exists($history)) { [IO.File]::Delete($history) }
-        Save-TrialHistory
-    }
+}
+# After closing the old program, so that nothing changes during the copy.
+function Save-StationCopy($Before) {
+    if (!$Before.Paired -or $Before.Kind -ne 'legacy') { return }
+    $history = Join-Path $SetupRoot 'history.dpapi'
+    if ([IO.File]::Exists($history)) { [IO.File]::Delete($history) }
+    Save-TrialHistory
 }
 function Test-PackageImage([string]$Hash) {
     $trial = Join-Path $SetupRoot 'prueba'
@@ -176,18 +230,33 @@ function Assert-StationKept([switch]$Restored) {
     if ([IO.File]::Exists((Join-Path $SetupRoot 'history.dpapi'))) { Assert-TrialHistory -Restored:$Restored }
 }
 
-# A minute without new jobs. Old stuck jobs are nobody's ticket: leave them.
-function Wait-PrintersQuiet {
-    $until = [datetime]::Now.AddMinutes(5)
-    $quiet = 0
-    while ($quiet -lt 2) {
-        $jobs = @(Get-CimInstance Win32_PrintJob -OperationTimeoutSec 20 | Where-Object {
-            !$_.TimeSubmitted -or $_.TimeSubmitted -gt [datetime]::Now.AddSeconds(-60)
-        })
-        if ($jobs.Count) { $quiet = 0 } else { $quiet++ }
-        if ([datetime]::Now -gt $until) { throw 'Printers are busy.' }
-        if ($quiet -lt 2) { Update-Notice; Start-Sleep -Seconds 3 }
+# One whole minute without a ticket. The queue empties in a second, so the
+# record that the program itself writes for every ticket also has to be still.
+# Old stuck jobs are nobody's ticket: leave them.
+function Get-LastTicket {
+    $last = [datetime]::MinValue
+    foreach ($name in 'print-jobs.jsonl', 'local-print-intents.jsonl') {
+        $path = Join-Path (Split-Path $StationConfig) $name
+        if ([IO.File]::Exists($path)) {
+            $written = [IO.File]::GetLastWriteTime($path)
+            if ($written -gt $last) { $last = $written }
+        }
     }
+    foreach ($job in @(Get-CimInstance Win32_PrintJob -OperationTimeoutSec 20)) {
+        if ($job.TimeSubmitted -and $job.TimeSubmitted -gt $last) { $last = $job.TimeSubmitted }
+    }
+    $last
+}
+function Wait-PrintersQuiet {
+    $until = [datetime]::Now.AddMinutes(10)
+    while ([datetime]::Now -lt $until) {
+        $last = Get-LastTicket
+        # A record dated in the future is a wrong clock, not a ticket.
+        if ($last -lt [datetime]::Now.AddSeconds(-60) -or $last -gt [datetime]::Now.AddMinutes(5)) { return }
+        Update-Notice
+        Start-Sleep -Seconds 3
+    }
+    throw 'La caja no dejó de imprimir en diez minutos. Inténtalo en un momento tranquilo.'
 }
 function Stop-OldProgram($Before) {
     if ($Before.Kind -ne 'legacy') { return }
@@ -205,40 +274,74 @@ function Stop-OldProgram($Before) {
 }
 
 # ---- Windows Installer ------------------------------------------------------
-function Test-InstallerIdle {
-    if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\InProgress') { return $false }
+# Alive means working now: Windows holds this lock while it installs. The mark
+# in the registry only says that something started, and a power cut leaves it
+# there for ever.
+function Test-InstallerLock {
+    try { $lock = [Threading.Mutex]::OpenExisting('Global\_MSIExecute', [Security.AccessControl.MutexRights]::Synchronize) }
+    catch [UnauthorizedAccessException] { return @(Get-InstallerClients).Count -gt 0 }
+    catch { return $false }
+    try {
+        $free = $false
+        try { $free = $lock.WaitOne(0) } catch [Threading.AbandonedMutexException] { $free = $true }
+        if ($free) { $lock.ReleaseMutex() }
+        !$free
+    } finally { $lock.Dispose() }
+}
+function Get-InstallerClients {
     $server = Get-CimInstance Win32_Service -Filter "Name='msiserver'"
-    @(Get-CimInstance Win32_Process -Filter "Name='msiexec.exe'" | Where-Object { !$server -or $_.ProcessId -ne $server.ProcessId }).Count -eq 0
+    @(Get-CimInstance Win32_Process -Filter "Name='msiexec.exe'" |
+        Where-Object { (!$server -or $_.ProcessId -ne $server.ProcessId) -and $_.CommandLine -notmatch '-Embedding|/V\b' })
 }
-function Wait-InstallerIdle {
-    for ($i = 0; $i -lt 150; $i++) {
-        if (Test-InstallerIdle) { return }
-        Update-Notice
-        Start-Sleep -Seconds 2
-    }
-    throw 'Windows Installer is still working.'
+function Resolve-InstallerState([bool]$Lock, [bool]$Starting, [bool]$Mark) {
+    if ($Lock -or $Starting) { 'busy' } elseif ($Mark) { 'suspended' } else { 'idle' }
 }
-# Never kill msiexec. If it is still working the task tries again later.
+function Get-InstallerState {
+    # A client takes a moment to get the lock. An old one without it is only a
+    # window that somebody left open.
+    $starting = @(Get-InstallerClients | Where-Object { $_.CreationDate -gt [datetime]::Now.AddSeconds(-60) }).Count -gt 0
+    Resolve-InstallerState (Test-InstallerLock) $starting (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\InProgress')
+}
+# Six minutes since the last step. The slowest till needed 24 seconds.
+function Test-InstallerStuck { (Get-Item -LiteralPath (Join-Path $SetupRoot 'state.json')).LastWriteTime -lt [datetime]::Now.AddMinutes(-6) }
+function Clear-Installer([switch]$Now) {
+    $until = [datetime]::Now.AddSeconds($(if ($Now) { 0 } else { 90 }))
+    while ((Get-InstallerState) -eq 'busy' -and [datetime]::Now -lt $until) { Update-Notice; Start-Sleep -Seconds 2 }
+    if ((Get-InstallerState) -ne 'busy') { return }
+    # Somebody else's installation is not ours to stop; the way back by hand
+    # does not need Windows Installer.
+    if (@(Get-InstallerClients | Where-Object { $_.CommandLine -notlike "*$SetupRoot*" }).Count) { throw 'Windows is installing another program.' }
+    Write-SetupLog 'installer-stopped'
+    Get-Process msiexec -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 2
+}
 function Wait-Msi([string]$Arguments) {
     $process = Start-Process -FilePath $MsiExec -ArgumentList $Arguments -PassThru
     try {
         $null = $process.Handle
-        for ($i = 0; $i -lt 300; $i++) {
+        for ($i = 0; $i -lt 150; $i++) {
             if ($process.WaitForExit(2000)) { return $process.ExitCode }
             Update-Notice
         }
         throw 'Windows Installer is taking too long.'
     } finally { $process.Dispose() }
 }
-function Invoke-Msi([ValidateSet('install', 'remove', 'previous')][string]$Operation) {
-    Assert-Kit
-    $file = Join-Path $SetupRoot $(if ($Operation -eq 'previous') { 'anterior.msi' } else { 'service.msi' })
-    $verb = if ($Operation -eq 'remove') { '/x' } else { '/i' }
+# -Settle: only to make Windows undo what a power cut interrupted. Its result
+# does not matter; what is on the disk afterwards does.
+function Invoke-Msi([ValidateSet('install', 'remove', 'previous')][string]$Operation, [switch]$Settle) {
+    if ($Operation -eq 'install') { Assert-Kit }
+    $target = switch ($Operation) {
+        'install' { "/i `"$(Join-Path $SetupRoot 'service.msi')`"" }
+        'previous' { "/i `"$(Join-Path $SetupRoot 'anterior.msi')`"" }
+        # By its registration: it works even without our own package.
+        'remove' { "/x $(@(Get-Registration | Where-Object { [version]$_.Version -ge [version]'0.2.0' })[0].Code)" }
+    }
     $log = Join-Path $SetupRoot "$Operation.msi.log"
-    $code = Wait-Msi "$verb `"$file`" /qn /norestart /l* `"$log`""
+    $code = Wait-Msi "$target /qn /norestart /l*! `"$log`""
     Write-SetupLog "msi-$Operation-$code"
+    if ($Settle) { return }
     # 3010: done, and an open window only delays deleting the old file.
-    if ($code -ne 0 -and !($code -eq 3010 -and $Operation -eq 'remove')) { throw "Windows Installer: $Operation $code" }
+    if ($code -ne 0 -and !($code -eq 3010 -and $Operation -ne 'install')) { throw "Windows Installer: $Operation $code" }
 }
 
 # ---- is the new program working ---------------------------------------------
@@ -247,6 +350,13 @@ function Read-ServiceStatus {
         [IO.Pipes.PipeOptions]::Asynchronous, [Security.Principal.TokenImpersonationLevel]::Identification)
     try {
         $pipe.Connect(3000)
+        # Another program with that name must not pass for a healthy service.
+        $owner = $null
+        try {
+            $owner = $pipe.GetAccessControl().GetOwner([Security.Principal.SecurityIdentifier])
+            $expected = (New-Object Security.Principal.NTAccount('NT SERVICE\GourmelyPrint')).Translate([Security.Principal.SecurityIdentifier])
+        } catch { $owner = $null }
+        if ($owner -and $owner.Value -ne $expected.Value) { throw 'Another program answers for the service.' }
         $line = [Text.Encoding]::ASCII.GetBytes('{"op":"status"}' + "`n")
         $pipe.Write($line, 0, $line.Length)
         $reader = New-Object IO.StreamReader($pipe, [Text.Encoding]::UTF8)
@@ -255,24 +365,35 @@ function Read-ServiceStatus {
         $answer.Result | ConvertFrom-Json
     } finally { $pipe.Dispose() }
 }
-# `Paired` null: whatever it is now. A computer without internet is not a
+# A shop can already have a newer engine than its package. `Paired` null:
+# whatever it is now. A computer without internet is not a
 # failed installation; a reachable server that never connects is.
 function Assert-ServiceHealthy([string]$Version, $Paired) {
     $start = [datetime]::Now
-    $until = $start.AddMinutes(3)
+    $answered = $false
     $why = 'no answer'
-    while ([datetime]::Now -lt $until) {
+    while ([datetime]::Now -lt $start.AddMinutes(3)) {
         Update-Notice
         try {
+            $service = Get-PrintService
+            if ($service -and $service.State -eq 'Stopped') { Start-Service GourmelyPrint }
             $status = Read-ServiceStatus
-            $why = "version=$($status.version) paired=$($status.paired) connected=$($status.connected) printers=$($status.printers)"
+            $answered = $true
+            $local = @(Get-Printer | Where-Object { $_.Type -eq 'Local' }).Count
+            $why = "version=$($status.version) paired=$($status.paired) connected=$($status.connected) printers=$($status.printers) of $local"
             $station = $null -eq $Paired -or $status.paired -eq $Paired
-            if ($status.ok -and $status.version -eq $Version -and $station) {
+            # A program that sees none of the printers of this computer is not
+            # printing. Seeing fewer is for a person to read in the log.
+            $printers = $status.printers -gt 0 -or $local -eq 0
+            if ($status.ok -and [version]$status.version -ge [version]$Version -and $station -and $printers) {
+                if ($status.printers -lt $local) { Write-SetupLog "fewer-printers $why" }
                 if (!$status.paired -or $status.connected) { return }
                 # Right after a power cut the router also needs its time.
                 if ([datetime]::Now -gt $start.AddSeconds(90) -and !(Test-ServerReachable)) { Write-SetupLog 'healthy-without-internet'; return }
             }
         } catch { $why = $_.Exception.Message }
+        # A program that never answered does not get the whole three minutes.
+        if (!$answered -and [datetime]::Now -gt $start.AddSeconds(100)) { break }
         Start-Sleep -Seconds 3
     }
     throw "The service is not healthy: $why"
@@ -299,24 +420,88 @@ function Remove-Task([string]$Name) {
         Unregister-ScheduledTask -TaskName $Name -TaskPath '\' -Confirm:$false
     }
 }
+# Can the previous program open and read its station right now?
+function Test-OldReady($Before) {
+    if (![IO.File]::Exists($ProgramExe) -or (Get-PrintService)) { return $false }
+    if ((Get-ProgramHash) -ne $Before.Hash) { return $false }
+    $sid = Get-StationOwner $Before
+    if (!$sid -or ![IO.File]::Exists($StationConfig)) { return $true }
+    foreach ($path in (Split-Path $StationConfig), $StationConfig) {
+        $rules = (Get-Acl -LiteralPath $path).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+        if (!@($rules | Where-Object { $_.IdentityReference.Value -eq $sid -and $_.AccessControlType -eq 'Allow' -and $_.FileSystemRights -eq 'FullControl' }).Count) { return $false }
+    }
+    $true
+}
+# The user whose program it was: the one that had it open, or the one that the
+# package wrote down when it changed the owner.
+function Get-StationOwner($Before) {
+    if ($Before.Sid) { return $Before.Sid }
+    $key = 'HKLM:\SOFTWARE\GourmelyPrint\Migration'
+    if (Test-Path -LiteralPath $key) { (Get-Item -LiteralPath $key).GetValue('PreviousPrincipal') }
+}
+# Without Windows Installer: remove the service, put the same file back and
+# return the station to its user. Each part is tried even if another fails.
+function Repair-OldProgram($Before) {
+    Write-SetupLog 'by-hand'
+    Try-Step 'hand-service' {
+        if (Get-PrintService) {
+            & 'C:\Windows\System32\sc.exe' config GourmelyPrint start= disabled | Out-Null
+            Stop-Service GourmelyPrint -Force -ErrorAction SilentlyContinue
+            Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match '--(service|engine)\b' -and $_.Name -in 'print-bridge.exe', 'engine-a.exe', 'engine-b.exe' } |
+                ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            & 'C:\Windows\System32\sc.exe' delete GourmelyPrint | Out-Null
+            for ($i = 0; $i -lt 20 -and (Get-PrintService); $i++) { Start-Sleep -Seconds 1 }
+        }
+    }
+    Try-Step 'hand-file' {
+        if (![IO.File]::Exists($ProgramExe) -or (Get-ProgramHash) -ne $Before.Hash) {
+            [void][IO.Directory]::CreateDirectory((Split-Path $ProgramExe))
+            [IO.File]::Copy((Join-Path $SetupRoot 'anterior.exe'), $ProgramExe, $true)
+        }
+    }
+    Try-Step 'hand-owner' {
+        $sid = Get-StationOwner $Before
+        if ($sid -and [IO.File]::Exists($StationConfig)) {
+            if ($sid -notmatch '^S-1-5-21-\d+-\d+-\d+-\d+$') { throw 'Unexpected user.' }
+            # The same permissions that every 0.1.x writes for its own user.
+            $folder = Split-Path $StationConfig
+            foreach ($name in 'config.json', 'config.json.tmp', 'local-print-intents.jsonl', 'local-print-intents.jsonl.tmp', 'local-print-intents.lock',
+                'local-print-intents.lock.owner', 'print-jobs.jsonl', 'print-jobs.jsonl.tmp', 'print-jobs.lock', 'print-jobs.lock.owner') {
+                $path = Join-Path $folder $name
+                if (![IO.File]::Exists($path)) { continue }
+                $rules = New-Object Security.AccessControl.FileSecurity
+                $rules.SetSecurityDescriptorSddlForm("D:P(A;;FA;;;$sid)(A;;FA;;;SY)(A;;FA;;;BA)(A;;RC;;;OW)")
+                Set-Acl -LiteralPath $path -AclObject $rules
+            }
+            $rules = New-Object Security.AccessControl.DirectorySecurity
+            $rules.SetSecurityDescriptorSddlForm("D:P(A;OICI;FA;;;$sid)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;RC;;;OW)")
+            Set-Acl -LiteralPath $folder -AclObject $rules
+            Remove-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\GourmelyPrint\Migration' -Name PreviousPrincipal -ErrorAction SilentlyContinue
+        }
+    }
+}
 function Restore-OldProgram($Before) {
     if (!$Before.Running) { return }
-    if (!(Get-OldProgram)) {
+    if (!@(Get-DesktopRows).Count) {
         # Its own logon entry is still there and opens it at the next sign-in.
         if (!(Test-SignedIn $Before.Sid)) { Write-SetupLog 'previous-waits-for-sign-in'; return }
         Start-AsUser $OpenTask $Before.Sid $ProgramExe ''
     }
     # On 30 Dec 2026 a real till needed about a minute before it listened.
-    $until = [datetime]::Now.AddMinutes(3)
+    $start = [datetime]::Now
     $steady = 0
-    while ([datetime]::Now -lt $until) {
+    while ([datetime]::Now -lt $start.AddMinutes(3)) {
         Update-Notice
-        $program = Get-OldProgram
-        if ($program -and $program.Sid -eq $Before.Sid -and (!$Before.Listening -or (Test-Listening $program.Id))) { $steady++ } else { $steady = 0 }
-        if ($steady -ge 3) { Remove-Task $OpenTask; return }
+        $rows = @(Get-DesktopRows)
+        # Open and not there after 40 seconds: it does not start.
+        if (!$rows.Count -and [datetime]::Now -gt $start.AddSeconds(40)) { break }
+        if ($rows.Count -and (!$Before.Listening -or (Test-Listening ([int]$rows[0].ProcessId)))) { $steady++ } else { $steady = 0 }
+        if ($steady -ge 3) { Write-SetupLog 'previous-open'; return }
         Start-Sleep -Seconds 2
     }
-    throw 'The previous program did not open.'
+    if (!@(Get-DesktopRows).Count) { throw 'The previous program did not open.' }
+    # It is open, and what comes from the server does not need that port.
+    Write-SetupLog 'previous-open-without-local-port'
 }
 
 # ---- the old ways of starting -----------------------------------------------
@@ -352,18 +537,56 @@ function Remove-OldStart {
     }
     Remove-Task $OpenTask
 }
+# The registry of a user who is signed out is a file. Open it, write, close it.
+function Set-UserRun([string]$Sid, [string]$Name, [string]$Value) {
+    $loaded = $false
+    if (!(Test-Path -LiteralPath "Registry::HKEY_USERS\$Sid")) {
+        $home1 = (Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$Sid").ProfileImagePath
+        & 'C:\Windows\System32\reg.exe' load "HKU\$Sid" "$home1\NTUSER.DAT" | Out-Null
+        if ($LASTEXITCODE) { throw 'The user registry could not be opened.' }
+        $loaded = $true
+    }
+    try {
+        $key = [Microsoft.Win32.Registry]::Users.CreateSubKey("$Sid\Software\Microsoft\Windows\CurrentVersion\Run")
+        try { $key.SetValue($Name, $Value) } finally { $key.Dispose() }
+    } finally {
+        if ($loaded) {
+            [gc]::Collect(); [gc]::WaitForPendingFinalizers()
+            & 'C:\Windows\System32\reg.exe' unload "HKU\$Sid" | Out-Null
+            if ($LASTEXITCODE) { Write-SetupLog 'user-registry-still-open' }
+        }
+    }
+}
 function Restore-OldStart {
     $saved = Join-Path $SetupRoot 'arranque-anterior'
     if (!(Test-Path -LiteralPath $saved)) { return }
     $list = Join-Path $saved 'run.json'
     if ([IO.File]::Exists($list)) {
         foreach ($entry in @([IO.File]::ReadAllText($list) | ConvertFrom-Json | ForEach-Object { $_ })) {
-            if (Test-Path -LiteralPath $entry.Path) { Set-ItemProperty -LiteralPath $entry.Path -Name $entry.Name -Value $entry.Value }
+            if ($entry.Path -notmatch 'HKEY_USERS\\(S-1-5-21-[\d-]+)\\') {
+                Try-Step 'start-machine' { Set-ItemProperty -LiteralPath $entry.Path -Name $entry.Name -Value $entry.Value }
+                continue
+            }
+            $sid = $Matches[1]
+            try { Set-UserRun $sid $entry.Name $entry.Value }
+            catch {
+                # The same effect without that file: a task of that user.
+                Write-SetupLog 'start-by-task' $_
+                Try-Step 'start-task' {
+                    $account = (New-Object Security.Principal.SecurityIdentifier($sid)).Translate([Security.Principal.NTAccount]).Value
+                    [void](Register-ScheduledTask -TaskName 'GourmelyPrint inicio' -TaskPath '\' -Force `
+                        -Action (New-ScheduledTaskAction -Execute $ProgramExe) -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $account) `
+                        -Principal (New-ScheduledTaskPrincipal -UserId $sid -LogonType Interactive -RunLevel Limited) `
+                        -Settings (New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries))
+                }
+            }
         }
     }
-    foreach ($file in Get-ChildItem -LiteralPath $saved -Filter 'tarea-*.json') {
-        $task = [IO.File]::ReadAllText($file.FullName) | ConvertFrom-Json
-        [void](Register-ScheduledTask -TaskName $task.Name -TaskPath $task.Path -Xml $task.Xml -Force)
+    foreach ($file in @(Get-ChildItem -LiteralPath $saved -Filter 'tarea-*.json')) {
+        Try-Step 'start-saved-task' {
+            $task = [IO.File]::ReadAllText($file.FullName) | ConvertFrom-Json
+            [void](Register-ScheduledTask -TaskName $task.Name -TaskPath $task.Path -Xml $task.Xml -Force)
+        }
     }
 }
 
@@ -403,6 +626,11 @@ function Start-Notice($Before) {
         Set-Notice 'instalando'
         Start-AsUser $NoticeTask $sid $PowerShellExe "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$NoticeRoot\aviso.ps1`""
     } catch { Write-SetupLog 'no-notice' $_ }
+}
+
+function Remove-Folder([string]$Path) {
+    if ((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Carpeta inesperada. Escribe a soporte.' }
+    Remove-Item -LiteralPath $Path -Recurse -Force
 }
 
 # ---- the package itself -----------------------------------------------------

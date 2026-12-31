@@ -1,7 +1,7 @@
 import test from 'node:test';
 import { strict as assert } from 'node:assert';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { files, pack } from '../ops/setup/pack.mjs';
@@ -13,7 +13,8 @@ const pwsh = (...args) => spawnSync('pwsh', ['-NoProfile', '-NonInteractive', ..
 test('a power cut at any step ends with exactly one program that prints', () => {
   const run = pwsh('-File', 'tests/setup-flow.ps1');
   assert.equal(run.status, 0, run.stdout + run.stderr);
-  assert.match(run.stdout, /Setup flow passed; \d{2,} power cuts/);
+  const [, cuts, double, back] = run.stdout.match(/Setup flow passed; (\d+) power cuts, (\d+) double cuts, (\d+) cuts going back/) ?? [];
+  assert.ok(cuts >= 400 && double >= 900 && back >= 70, run.stdout);
 });
 
 test('every script parses, and Windows PowerShell 5.1 reads its accents', () => {
@@ -49,8 +50,72 @@ test('the installer has no timed return, no network download, no force and no se
   assert.deepEqual(all.match(/stationToken/g).length, 2);
   // The minute-long repetition only exists until the state is final.
   const flow = read('ops/setup/flow.ps1');
-  assert.match(flow, /Set-Phase \$State 'done'\n    Set-Notice 'listo'\n    Unregister-Resume/);
-  assert.match(flow, /Set-Phase \$State 'returned'\n    Set-Notice 'regreso'\n    Unregister-Resume/);
+  assert.match(flow, /Set-Phase \$State 'done' }[^}]+Remove-OldStart }\s+Set-Notice 'listo'\s+Try-Step 'task' { Unregister-Resume }/);
+  assert.match(flow, /Set-Phase \$State 'returned' }\s+Set-Notice 'regreso'\s+Try-Step 'task' { Unregister-Resume }/);
+});
+
+test('an interrupted installation is told apart from one that is alive', () => {
+  const run = pwsh('-Command', `. ./ops/setup/machine.ps1
+    foreach ($case in @(@($true,$false,$false,'busy'), @($true,$true,$true,'busy'), @($false,$true,$false,'busy'),
+                        @($false,$false,$true,'suspended'), @($false,$false,$false,'idle'))) {
+      if ((Resolve-InstallerState $case[0] $case[1] $case[2]) -ne $case[3]) { throw "$case" }
+    }`);
+  assert.equal(run.status, 0, run.stderr);
+  const machine = read('ops/setup/machine.ps1');
+  assert.match(machine, /Global\\_MSIExecute/);
+  // Nobody may wait for that mark to go away by itself.
+  assert.equal(machine.match(/InProgress/g).length, 1);
+});
+
+test('the way back does not need the kit, the history or a readable state', () => {
+  const setup = read('ops/setup/setup.ps1');
+  assert.match(setup, /if \(!\$Resume -and !\$GoBack\) { Assert-Kit }\ntry { \. "\$SetupRoot\\history\.ps1" } catch/);
+  const dir = mkdtempSync(join(tmpdir(), 'state-'));
+  const run = pwsh('-Command', `. ./ops/setup/machine.ps1
+    $SetupRoot = '${dir}'
+    if (Read-State) { throw 'invented' }
+    $state = New-SetupState '0.2.0' ([pscustomobject]@{ Kind='legacy'; Version='0.1.9' })
+    $state.Phase = 'prepared'; Save-State $state
+    $state.Phase = 'installing'; Save-State $state
+    if ((Read-State).Phase -ne 'installing') { throw 'lost' }
+    foreach ($damage in '', '{"Phase":', '{}', ([string][char]0 * 200)) {
+      [IO.File]::WriteAllText((Join-Path $SetupRoot 'state.json'), $damage)
+      $back = Read-State
+      if ($back.Phase -ne 'installing' -or $back.Before.Version -ne '0.1.9') { throw "not recovered from <$damage>" }
+    }`);
+  assert.equal(run.status, 0, run.stderr);
+});
+
+test('two double clicks: the second one touches nothing', () => {
+  const setup = read('ops/setup/setup.ps1');
+  const outside = setup.split('# ---- the installer on this computer')[0];
+  const lock = outside.indexOf('$lock = Enter-Setup');
+  for (const change of ['Remove-Task $ResumeTask', 'Remove-Folder', '[IO.Directory]::Move']) assert.ok(outside.indexOf(change) > lock, change);
+  assert.doesNotMatch(read('ops/setup/machine.ps1').match(/\$LockFile = .*/)[0], /GourmelyPrint Setup\\/);
+});
+
+test('a quiet minute is a minute without a ticket, also without a queue', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'quiet-'));
+  mkdirSync(join(dir, 'station'));
+  const run = pwsh('-Command', `. ./ops/setup/machine.ps1
+    $StationConfig = '${join(dir, 'station', 'config.json')}'
+    $ledger = '${join(dir, 'station', 'print-jobs.jsonl')}'
+    [IO.File]::WriteAllText($ledger, 'x')
+    $script:now = [datetime]'2026-12-31T20:00:00'; $script:slept = 0; $script:jobs = @(); $script:busy = 0
+    function Get-CimInstance { $script:jobs }
+    function Update-Notice {}
+    function Start-Sleep($Seconds) { $script:slept += $Seconds
+      if ($script:busy) { $script:busy--; [IO.File]::SetLastWriteTime($ledger, [datetime]::Now) }
+      else { [IO.File]::SetLastWriteTime($ledger, [IO.File]::GetLastWriteTime($ledger).AddSeconds(-$Seconds)) } }
+    [IO.File]::SetLastWriteTime($ledger, [datetime]::Now.AddSeconds(-3)); Wait-PrintersQuiet
+    if ($slept -lt 54) { throw "only $slept seconds" }
+    # Tickets that keep coming start the minute again.
+    $slept = 0; $busy = 10; [IO.File]::SetLastWriteTime($ledger, [datetime]::Now); Wait-PrintersQuiet
+    if ($slept -lt 84) { throw "only $slept seconds" }
+    # A job stuck since April is nobody's ticket; one from now is.
+    $slept = 0; $jobs = @([pscustomobject]@{ TimeSubmitted = [datetime]'2026-04-12' }); Wait-PrintersQuiet
+    if ($slept) { throw 'waited for an old job' }`);
+  assert.equal(run.status, 0, run.stderr);
 });
 
 test('the notice always closes by itself', () => {
