@@ -1,0 +1,62 @@
+# How much the return by hand costs, before and now. The engine and the package
+# are the approved ones; only the scripts of this commit are new. It builds
+# nothing, publishes nothing and signs nothing.
+name: Return rehearsal
+on:
+  push:
+    branches: [lab/m649-return]
+
+permissions:
+  contents: read
+  # Only to download what the approved run left.
+  actions: read
+
+jobs:
+  measure:
+    if: github.repository == 'AlexSuarez9521/gourmely-print-bridge'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        which: [before, now]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      # Run 52928447506, commit 5641c6f.
+      - uses: actions/download-artifact@v5
+        with:
+          name: definitive-candidate
+          path: approved
+          run-id: 52928447506
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v5
+        with:
+          name: lab-packages
+          path: input
+          run-id: 52928447506
+          github-token: ${{ github.token }}
+      - name: Handles, seconds and memory
+        shell: pwsh
+        timeout-minutes: 25
+        env:
+          LAB_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi = (Resolve-Path approved/GourmelyPrint/service.msi).Path
+          if ((Get-FileHash $msi).Hash -ne 'DD004EBDE30E04AB02E5BFD70E6614748644FFFB4591EA0D26D0CBD0AE5B0B3B') { throw 'Not the approved package' }
+          node ops/setup/pack.mjs $msi "$env:RUNNER_TEMP/now"
+          if ($LASTEXITCODE) { throw 'Not packed' }
+          ./ops/setup/return-lab.ps1 -Before (Resolve-Path approved/GourmelyPrint).Path -Kit (Resolve-Path "$env:RUNNER_TEMP/now").Path -Legacy (Resolve-Path input/legacy.msi).Path -Which '${{ matrix.which }}'
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: return-${{ matrix.which }}
+          retention-days: 14
+          if-no-files-found: ignore
+          path: ${{ runner.temp }}/return-${{ matrix.which }}.json
