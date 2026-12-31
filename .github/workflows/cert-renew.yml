@@ -3,7 +3,7 @@ name: Cert Renewal
 # Renews the Let's Encrypt cert for localhost.gourmelyhub.busticco.com,
 # embeds the new pem files in src-tauri/certs/, bumps the patch version,
 # and opens a pull request against main. Merging it starts «Update the shops»
-# (service-feed.yml), which builds the engine with the new certificate and waits
+# (service-feed.yml), which rehearses the whole program with it and waits
 # for ONE approval before offering it to the stations. No tag, no visit.
 #
 # Let's Encrypt certs are valid 90 days. Weekly checks in the final 45 days
@@ -64,6 +64,8 @@ jobs:
     name: Renew Let's Encrypt cert
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # Only main. The token inside can change DNS records of the whole domain.
+    environment: certificate
 
     steps:
       # GITHUB_TOKEN, not a PAT. CERT_RENEWAL_PR_TOKEN expired at some point
@@ -88,9 +90,11 @@ jobs:
       # ventana) y tampoco se publica una versión nueva cada mes sin motivo.
       - name: ¿Hace falta renovar?
         id: check
+        env:
+          FORCE: ${{ inputs.force }}
         run: |
           CERT="src-tauri/certs/fullchain.pem"
-          if [ "${{ inputs.force }}" = "true" ]; then
+          if [ "$FORCE" = "true" ]; then
             echo "Forzado a mano." && echo "renovar=true" >> "$GITHUB_OUTPUT" && exit 0
           fi
           if [ ! -f "$CERT" ]; then
@@ -150,6 +154,11 @@ jobs:
             --logs-dir "$RUNNER_TEMP/le/logs" \
             -d "$DOMAIN" \
             $DRY_FLAG
+
+      # Before any step that runs somebody else's code.
+      - name: Forget the Cloudflare token
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/cf"
 
       - name: Copy new cert into the bridge
         if: steps.check.outputs.renovar == 'true' && inputs.dry_run != 'true'

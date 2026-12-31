@@ -3,10 +3,11 @@ name: Update the shops
 # The only way anything reaches an installed 0.2.x. It writes the prerelease
 # `service-feed` and never the latest release, which 0.1.x still reads.
 #
-#   offer   an approved person offers a signed engine to a list of stations
+#   offer   takes the engine of a green rehearsal, shows its commit, version and
+#           hash, and after the approval signs it for a list of stations
 #   stop    nobody installs anything more; every shop keeps printing
 #   daily   puts this week's already signed offer in place (no key, no approval)
-#   a new certificate merged into main: builds and offers it, one approval
+#   a new certificate merged into main: the whole rehearsal, then the same offer
 #
 # If GitHub is down, or this never runs again, the shops keep printing with the
 # version that they have.
@@ -20,7 +21,7 @@ on:
         type: choice
         options: [offer, stop]
       run_id:
-        description: "offer: run of «Sign a proved candidate» with the engine"
+        description: "offer: green run of «Windows service MSI rehearsal»"
         required: false
         type: string
       stations:
@@ -47,46 +48,82 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # A certificate lives inside the engine, so a new one is a new engine.
-  build:
+  # A certificate lives inside the engine, so a new one is a new engine. It goes
+  # through the same rehearsal as any other, in this same run.
+  lab:
     if: github.event_name == 'push'
-    runs-on: windows-latest
-    timeout-minutes: 60
+    uses: ./.github/workflows/service-msi.yml
+
+  # Everything a person needs to decide, before the key is within reach.
+  inspect:
+    name: What would be offered
+    needs: lab
+    if: ${{ !cancelled() && !failure() && github.ref == 'refs/heads/main' && github.event_name != 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ACTION: ${{ inputs.action || 'offer' }}
+      RUN: ${{ inputs.run_id }}
+      STATIONS: ${{ inputs.stations }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v5
-        with:
-          node-version: "24"
-          package-manager-cache: false
-      - uses: dtolnay/rust-toolchain@stable
-      - run: npm ci
-      - run: npm run test:certificate
-      - run: npm run build
-      - run: cargo test --release --locked --manifest-path src-tauri/Cargo.toml --lib
-      - run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin print-bridge --features tauri/custom-protocol
-      - shell: pwsh
+      - name: Only a green rehearsal of the right branch, and somebody to approve
         run: |
-          New-Item -ItemType Directory engine | Out-Null
-          Copy-Item src-tauri/target/release/print-bridge.exe engine/service-x86_64.exe
-          (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version | Set-Content engine/version.txt -NoNewline
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/environments/release" > environment.json || echo '{}' > environment.json
+          node -e "import('./ops/feed/provenance.mjs').then(m => m.needsApproval(JSON.parse(require('fs').readFileSync('environment.json'))))"
+          mkdir candidate
+          if [ "$ACTION" = stop ]; then
+            echo 'Stop: no station installs anything more.' | tee -a "$GITHUB_STEP_SUMMARY" > candidate/STOP
+          elif [ "$GITHUB_EVENT_NAME" = push ]; then
+            echo "$GITHUB_SHA" > commit.txt
+          else
+            [[ "$RUN" =~ ^[0-9]+$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" > run.json
+            node ops/feed/provenance.mjs run.json "$GITHUB_REPOSITORY" environment.json > commit.txt
+          fi
+      - if: env.ACTION == 'offer'
+        uses: actions/download-artifact@v5
+        with:
+          name: definitive-candidate
+          run-id: ${{ inputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Show commit, version, hash and stations
+        if: env.ACTION == 'offer'
+        run: |
+          set -euo pipefail
+          test "$(cat candidate/COMMIT)" = "$(cat commit.txt)"
+          (cd candidate/GourmelyPrint && sha256sum --check --strict SHA256SUMS)
+          { echo '| | |'; echo '|---|---|'
+            echo "| Commit | \`$(cat commit.txt)\` |"
+            echo "| Version | $(cat candidate/GourmelyPrint/version.txt) |"
+            echo "| Engine SHA-256 | \`$(sha256sum candidate/service-x86_64.exe | cut -d' ' -f1)\` |"
+            echo "| Stations | ${STATIONS:-the list FEED_STATIONS of the environment} |"
+            echo "| Rehearsal | run ${RUN:-$GITHUB_RUN_ID} |"; } | tr -d '\r' >> "$GITHUB_STEP_SUMMARY"
+          sha256sum candidate/service-x86_64.exe | cut -d' ' -f1 > candidate/ENGINE
       - uses: actions/upload-artifact@v7
         with:
-          name: engine
+          name: to-offer
           if-no-files-found: error
           retention-days: 7
-          path: engine
+          path: candidate
 
   sign:
-    needs: build
-    if: ${{ !cancelled() && !failure() && github.ref == 'refs/heads/main' && github.event_name != 'schedule' }}
+    needs: inspect
+    if: ${{ !cancelled() && needs.inspect.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # Waits for a person. The key exists only inside this environment.
     environment: release
     permissions:
       contents: read
-      actions: read
     steps:
       - uses: actions/checkout@v6
         with:
@@ -108,33 +145,25 @@ jobs:
           else
             grep -q 'HTTP 404' error.txt
           fi
-      - if: github.event_name == 'push'
-        uses: actions/download-artifact@v5
+      # From this same run: exactly what the summary showed.
+      - uses: actions/download-artifact@v5
         with:
-          name: engine
-          path: engine
-      - if: inputs.action == 'offer'
-        uses: actions/download-artifact@v5
-        with:
-          name: definitive-signed
-          run-id: ${{ inputs.run_id }}
-          github-token: ${{ github.token }}
+          name: to-offer
           path: engine
       - name: Sign
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           STATIONS: ${{ inputs.stations || vars.FEED_STATIONS }}
-          ACTION: ${{ inputs.action || 'offer' }}
           WEEKS: ${{ inputs.weeks || '4' }}
         run: |
           set -euo pipefail
-          if [ "$ACTION" = stop ]; then
+          if [ -f engine/STOP ]; then
             node ops/feed/offer.mjs stop feed
           else
-            if [ -f engine/GourmelyPrint/version.txt ]; then cp engine/GourmelyPrint/version.txt engine/version.txt; fi
+            test "$(sha256sum engine/service-x86_64.exe | cut -d' ' -f1)" = "$(cat engine/ENGINE)"
             npx tauri signer sign engine/service-x86_64.exe > /dev/null
-            node ops/feed/offer.mjs offer feed engine/service-x86_64.exe "$(cat engine/version.txt)" "$WEEKS"
+            node ops/feed/offer.mjs offer feed engine/service-x86_64.exe "$(cat engine/GourmelyPrint/version.txt)" "$WEEKS"
           fi
           for file in feed/next-*.json; do npx tauri signer sign "$file" > /dev/null; done
       - run: node ops/feed/offer.mjs rotate feed && node ops/feed/offer.mjs check feed

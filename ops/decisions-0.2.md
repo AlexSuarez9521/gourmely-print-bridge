@@ -65,3 +65,14 @@ a power cut and goes back alone; a later MSI over 0.2.0 with its return is prove
 in the lab. A future version needs one more piece: a SYSTEM task that accepts
 only a package signed with a **second key kept offline**, in the quiet hours.
 Until then a new supervisor takes one remote session, not a trip.
+
+## Findings of the validation of `556c61f`, and what was left
+
+Fixed: B1, B2, I1, I3, I5 to I12 and I14. I2 and I4 need the owner's steps in
+[publishing.md](publishing.md); the workflows already refuse without them (I4)
+or forget the token before running other people's code (I2).
+
+| Left | Why |
+|---|---|
+| I13: if the engine cannot start at boot, Windows tries every 5 seconds | It does come back, and the disk stays bounded. Only the Windows event list gets long. |
+| I15: actions named by version and not by commit | None of them runs in a job that has the signing key, except GitHub's own. The rest of I15 is fixed. |

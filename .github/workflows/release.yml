@@ -36,17 +36,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Only a green lab run of that exact commit
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Only a green rehearsal of the right branch, and somebody to approve
         env:
           GH_TOKEN: ${{ github.token }}
           RUN: ${{ inputs.run_id }}
           COMMIT: ${{ inputs.commit }}
         run: |
           set -euo pipefail
-          [[ "$RUN" =~ ^[0-9]+$ && "$COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$RUN" =~ ^[0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" > run.json
-          jq -e --arg c "$COMMIT" '.path == ".github/workflows/service-msi.yml" and .conclusion == "success"
-            and .head_sha == $c and .head_repository.full_name == .repository.full_name' run.json
+          gh api "repos/$GITHUB_REPOSITORY/environments/release" > environment.json || echo '{}' > environment.json
+          test "$(node ops/feed/provenance.mjs run.json "$GITHUB_REPOSITORY" environment.json)" = "$COMMIT"
       - uses: actions/download-artifact@v5
         with:
           name: definitive-candidate
