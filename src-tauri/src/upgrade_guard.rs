@@ -113,7 +113,8 @@ mod native {
                 && super::idle(
                     status.dwProcessId,
                     &processes,
-                    windows_runtime::queues_empty(),
+                    windows_runtime::queues_empty()
+                        .map(|empty| empty || crate::service_queues::only_abandoned()),
                 )
         })
     }

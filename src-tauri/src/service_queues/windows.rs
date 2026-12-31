@@ -105,11 +105,20 @@ fn queue_names(storage: &[usize], used: usize, count: u32) -> Option<Vec<String>
     Some(names)
 }
 
+/// For the installer only: every queue, whoever printed on it.
+pub(crate) fn only_abandoned() -> bool {
+    jobs_where(|_| Some(true)).is_some_and(|jobs| abandoned(&jobs, crate::service_poll::now()))
+}
+
 fn read_jobs(root: &Path) -> Option<Vec<Job>> {
-    let mut jobs = Vec::new();
     let at = SystemTime::now();
+    jobs_where(|name| recent(root, name, at))
+}
+
+fn jobs_where(wanted: impl Fn(&str) -> Option<bool>) -> Option<Vec<Job>> {
+    let mut jobs = Vec::new();
     for name in installed_names()? {
-        if !recent(root, &name, at)? {
+        if !wanted(&name)? {
             continue;
         }
         let wide: Vec<_> = name.encode_utf16().chain([0]).collect();

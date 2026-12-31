@@ -11,7 +11,7 @@ use std::{
 #[cfg(all(windows, not(debug_assertions)))]
 mod windows;
 #[cfg(all(windows, not(debug_assertions)))]
-pub(crate) use windows::{before_print, enable, ready, tracked};
+pub(crate) use windows::{before_print, enable, only_abandoned, ready, tracked};
 
 // A morning outage can last several days. Match the missed-window history.
 const RECENT: u64 = 7 * 86400;
@@ -64,6 +64,15 @@ struct Job {
     activity: u32,
     paused: bool,
 }
+// Two dead jobs from April must not keep every later installer out of a shop.
+// Unlike the updater there is no second look, so an unknown date is recent.
+fn abandoned(jobs: &[Job], utc: u64) -> bool {
+    !jobs.is_empty()
+        && jobs.iter().all(|job| {
+            job.submitted != 0 && job.activity == 0 && utc.saturating_sub(job.submitted) >= 3600
+        })
+}
+
 #[derive(Default)]
 struct Watch {
     // The deadline is monotonic once observed. A reused ID, new queue,
@@ -169,6 +178,34 @@ mod tests {
         assert!(!marker.file_name().to_string_lossy().contains("Thermal"));
         assert_eq!(marker.metadata().unwrap().len(), 0);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn setup_ignores_only_jobs_that_everybody_has_forgotten() {
+        let old = Job {
+            submitted: NOW - HOUR,
+            activity: 0,
+            ..JOB
+        };
+        assert!(abandoned(&[old, Job { id: 7, ..old }], NOW));
+        for other in [
+            Job {
+                submitted: NOW - HOUR + 1,
+                ..old
+            },
+            Job {
+                submitted: 0,
+                ..old
+            },
+            Job {
+                submitted: NOW + 60,
+                ..old
+            },
+            Job { activity: 1, ..old },
+        ] {
+            assert!(!abandoned(&[old, other], NOW));
+        }
+        assert!(!abandoned(&[], NOW));
     }
 
     #[test]
