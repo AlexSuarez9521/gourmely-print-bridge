@@ -16,7 +16,7 @@ test('isolated hosted MSI build from the pinned Tauri release, never a publicati
   assert.match(yaml, /75b4cb1270b13888224152e144671a5d64987a14/);
   assert.match(yaml, /npm run tauri -- build --bundles msi/);
   assert.match(yaml, /--lib windows_acl::handoff::tests/);
-  assert.equal(yaml.match(/persist-credentials: false/g)?.length, 4);
+  assert.equal(yaml.match(/persist-credentials: false/g)?.length, 5);
   assert.doesNotMatch(yaml, /secrets|self-hosted|workflow_dispatch/i);
 });
 
@@ -92,11 +92,15 @@ test('only the tested MSI and its checksum leave a green disposable lab', () => 
   assert.match(workflow, /hosted_windows_queue -- --ignored --exact[\s\S]+1 passed/);
   const upload = workflow.indexOf('uses: actions/upload-artifact@');
   assert.ok(upload > workflow.indexOf('run: ./ops/msi/lab.ps1'));
-  assert.match(workflow, /if: success\(\) && needs\.busy\.result == 'success' && needs\.updater\.result == 'success'\s+uses: actions\/upload-artifact/);
-  assert.equal(workflow.match(/uses: actions\/upload-artifact/g)?.length, 1);
-  assert.deepEqual(workflow.slice(upload).split('path: |')[1].trim().split(/\s+/), [
-    '${{', 'runner.temp', '}}/service.msi', '${{', 'runner.temp', '}}/SHA256SUMS',
-  ]);
+  const [lab, setup] = workflow.split('\n  setup:\n');
+  const kept = [...lab.matchAll(/if: success\(\) && needs\.busy\.result == 'success' && needs\.updater\.result == 'success'\s+uses: actions\/upload-artifact@v7\s+with:\s+name: (\S+)/g)];
+  assert.deepEqual(kept.map(m => m[1]), ['installer-rehearsal-input', 'service-msi-combined-lab-only']);
+  assert.equal(lab.match(/uses: actions\/upload-artifact/g).length, 2);
+  // The candidate that may be signed later has been installed by the real installer.
+  assert.match(setup, /^    needs: msi\n/);
+  const proved = setup.indexOf('./ops/setup/lab.ps1');
+  assert.ok(proved > 0 && proved < setup.indexOf('name: definitive-candidate'));
+  assert.match(setup, /if: success\(\)\s+uses: actions\/upload-artifact@v7\s+with:\s+name: definitive-candidate/);
   assert.match(workflow, /hosted_windows_queue -- --ignored --exact/);
   const script = readContract('ops/msi/lab.ps1');
   assert.ok(script.indexOf('/printers/access') > script.indexOf("Healthy '0.2.0' $true"));

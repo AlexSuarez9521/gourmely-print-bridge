@@ -62,7 +62,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Check installer contracts
         working-directory: candidate
-        run: node --test tests/service-msi.test.mjs tests/trial-channel.test.mjs tests/trial-desktop.test.mjs tests/trial-flow.test.mjs tests/trial-history.test.mjs
+        run: node --test tests/setup.test.mjs tests/service-msi.test.mjs tests/trial-channel.test.mjs tests/trial-desktop.test.mjs tests/trial-flow.test.mjs tests/trial-history.test.mjs
       - name: Build stock 0.1.9 and service MSI, exercise Windows handle sharing
         shell: pwsh
         env:
@@ -140,6 +140,20 @@ jobs:
           LAB_ENVIRONMENT: ${{ runner.environment }}
         run: ./ops/msi/lab.ps1
 
+      # Not a kit: the next job installs these on a clean machine first.
+      - name: Hand the same packages to the installer rehearsal
+        if: success() && needs.busy.result == 'success' && needs.updater.result == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: installer-rehearsal-input
+          if-no-files-found: error
+          retention-days: 2
+          path: |
+            ${{ runner.temp }}/service.msi
+            ${{ runner.temp }}/legacy.msi
+            ${{ runner.temp }}/SHA256SUMS
+            ${{ runner.temp }}/msi-target/release/print-bridge.exe
+
       - name: Preserve the exact service package after rollback
         if: success() && needs.busy.result == 'success' && needs.updater.result == 'success'
         uses: actions/upload-artifact@v7
@@ -150,3 +164,70 @@ jobs:
           path: |
             ${{ runner.temp }}/service.msi
             ${{ runner.temp }}/SHA256SUMS
+
+  # The definitive installer, start to end, with the package proved above.
+  setup:
+    needs: msi
+    if: github.repository == 'AlexSuarez9521/gourmely-print-bridge'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@v5
+        with:
+          name: installer-rehearsal-input
+          path: input
+      - name: Assemble the installer and rehearse it on a disposable shop
+        shell: pwsh
+        env:
+          LAB_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # upload-artifact keeps the folders below the common parent.
+          function Find-One($name) {
+              $found = @(Get-ChildItem input -Recurse -File -Filter $name)
+              if ($found.Count -ne 1) { throw "Expected one $name" }
+              $found[0].FullName
+          }
+          $msi = Find-One 'service.msi'
+          if ((Get-Content (Find-One 'SHA256SUMS')).Split(' ')[0] -ne (Get-FileHash $msi).Hash) { throw 'Not the proved package' }
+          $kit = "$env:RUNNER_TEMP\GourmelyPrint"
+          node ops/setup/pack.mjs $msi $kit
+          if ($LASTEXITCODE) { throw 'No kit' }
+          # The real program that new shops download today, by its exact bytes.
+          $released = "$env:RUNNER_TEMP\released-0.1.7.msi"
+          Invoke-WebRequest 'https://github.com/AlexSuarez9521/gourmely-print-bridge/releases/download/v0.1.7/GourmelyPrint-Bridge-setup.msi' -OutFile $released
+          if ((Get-FileHash $released).Hash -ne '80A9143275B40B5F72C862C402EB0F3EC161F2DFB48916A4CAA4CDDE09980F1F') { throw 'Different 0.1.7' }
+          ./ops/setup/lab.ps1 -Kit $kit -Legacy (Find-One 'legacy.msi') -Released $released
+          if ((Get-FileHash "$kit\service.msi").Hash -ne (Get-FileHash $msi).Hash) { throw 'The package changed' }
+          # The engine for later updates must be the one inside this package.
+          $inside = "$env:RUNNER_TEMP\inside"
+          $p = Start-Process msiexec.exe -ArgumentList "/a `"$kit\service.msi`" /qn TARGETDIR=`"$inside`"" -PassThru -Wait
+          $image = @(Get-ChildItem $inside -Recurse -Filter print-bridge.exe)
+          if ($p.ExitCode -or $image.Count -ne 1 -or (Get-FileHash $image[0]).Hash -ne (Get-FileHash (Find-One 'print-bridge.exe')).Hash) { throw 'Another engine' }
+          Copy-Item (Find-One 'print-bridge.exe') "$env:RUNNER_TEMP\service-x86_64.exe"
+          $env:GITHUB_SHA | Set-Content "$env:RUNNER_TEMP\COMMIT" -Encoding ascii -NoNewline
+      - name: Keep the pictures for the owner
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: installer-pictures
+          retention-days: 14
+          path: ${{ runner.temp }}/pictures
+      - name: Keep the proved candidate, still unsigned and unpublished
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: definitive-candidate
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            ${{ runner.temp }}/GourmelyPrint
+            ${{ runner.temp }}/service-x86_64.exe
+            ${{ runner.temp }}/COMMIT
