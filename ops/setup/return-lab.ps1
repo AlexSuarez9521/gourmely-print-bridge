@@ -1,31 +1,41 @@
-# Disposable hosted Windows only. How much the return by hand costs: handles,
-# seconds and memory of the approved installer and of the one of this commit, on
-# a registry as full as that of a till with years of use, and on a fuller one.
-param([Parameter(Mandatory)][string]$Before, [Parameter(Mandatory)][string]$Kit, [Parameter(Mandatory)][string]$Legacy, [Parameter(Mandatory)][ValidateSet('before', 'now')][string]$Which)
+# Disposable hosted Windows only. What the return by hand costs, and what it
+# deletes, with the approved installer and with the one of this commit, one after
+# the other on the same machine. The package (service.msi) is the same.
+param([Parameter(Mandatory)][string]$Approved, [Parameter(Mandatory)][string]$New, [Parameter(Mandatory)][string]$Legacy)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if (!$IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:LAB_ENVIRONMENT -cne 'github-hosted' -or
-    $env:GITHUB_REPOSITORY -cne 'AlexSuarez9521/gourmely-print-bridge' -or $env:GITHUB_REF -cnotin 'refs/heads/lab/m649-return', 'refs/heads/lab/m649-visit') {
+    $env:GITHUB_REPOSITORY -cne 'AlexSuarez9521/gourmely-print-bridge' -or $env:GITHUB_REF -cne 'refs/heads/lab/m649-return') {
     throw 'Disposable hosted Windows runner required'
 }
-if ($Which -eq 'before') { $Kit = $Before }
+$Kit = $Approved
 . "$PSScriptRoot/lab-shop.ps1"
+$kits = [ordered]@{ approved = $Approved; new = $New }
 $machine = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData\S-1-5-18'
+$listed = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'
 $hive = [Microsoft.Win32.Registry]::LocalMachine
+$foreign = '0123456789ABCDEF0123456789ABCDEF'
 function Get-Count([string]$Path) { $key = $hive.OpenSubKey($Path); if (!$key) { return 0 }; try { $key.SubKeyCount } finally { $key.Close() } }
-# Which parts name this product? Each key closed, in the lab too.
-function Get-Owned([string]$Path, [string]$Packed) {
+# Every value of the tree, one line each. Closed one by one, in the lab too.
+function Get-Values([string]$Path, [string]$Only = '') {
+    $rows = [Collections.Generic.List[string]]::new()
     $all = $hive.OpenSubKey($Path)
-    try { foreach ($name in $all.GetSubKeyNames()) { $part = $all.OpenSubKey($name); if ($part) { try { if ($null -ne $part.GetValue($Packed)) { $name } } finally { $part.Close() } } } } finally { $all.Close() }
+    try {
+        foreach ($name in $all.GetSubKeyNames()) {
+            $part = $all.OpenSubKey($name); if (!$part) { continue }
+            try { foreach ($value in $part.GetValueNames()) { if (!$Only -or $value -eq $Only) { $rows.Add("$name|$value|$($part.GetValue($value))") } } } finally { $part.Close() }
+        }
+    } finally { $all.Close() }
+    , $rows
 }
-# 20,000 parts and 300 programs. A part is a file or a key of an installed
-# program; each invented one belongs to one of the 300, as in Windows.
-function Add-Years([string]$Parts, [string]$List) {
+# A part is a file or a key of an installed program. Each invented one belongs to
+# one of 300 invented programs, as in Windows.
+function Add-Years([string]$Parts, [int]$Count, [string]$List) {
     $random = [Random]::new(649)
     $hex = { $bytes = [byte[]]::new(16); $random.NextBytes($bytes); [Convert]::ToHexString($bytes) }
     $owners = @(foreach ($i in 1..300) { & $hex })
     $all = $hive.CreateSubKey($Parts)
-    try { foreach ($i in 0..19999) { $part = $all.CreateSubKey((& $hex)); try { $part.SetValue($owners[$i % 300], "C:\Program Files\Lab $($i % 300)\part-$i.dll") } finally { $part.Close() } } } finally { $all.Close() }
+    try { for ($i = 0; $i -lt $Count; $i++) { $part = $all.CreateSubKey((& $hex)); try { $part.SetValue($owners[$i % 300], "C:\Program Files\Lab $($i % 300)\part-$i.dll") } finally { $part.Close() } } } finally { $all.Close() }
     if ($List) { foreach ($i in 0..299) { $key = $hive.CreateSubKey("$List\{$([guid]::NewGuid())}"); try { $key.SetValue('DisplayName', "Lab program $i"); $key.SetValue('DisplayVersion', '1.0.0') } finally { $key.Close() } } }
 }
 # The highest that a PowerShell of the installer reached, looking 20 times a second.
@@ -46,84 +56,93 @@ function Watch-While([scriptblock]$Mine, [scriptblock]$Until, [int]$Seconds) {
     [pscustomobject]$top
 }
 $table = [Collections.Generic.List[object]]::new()
-function Add-Row([string]$What, [int]$Keys, $Seconds, $Top) {
-    $row = [pscustomobject]@{ Installer = $Which; What = $What; Keys = $Keys; Seconds = $Seconds; Handles = $Top.handles; Megabytes = $Top.megabytes; Processor = $Top.processor }
+function Add-Row([string]$Installer, [string]$What, [int]$Keys, $Seconds, $Top) {
+    $row = [pscustomobject]@{ Installer = $Installer; What = $What; Keys = $Keys; Seconds = $Seconds; Handles = $Top.handles; Megabytes = $Top.megabytes; Processor = $Top.processor }
     $table.Add($row); Say ($row | ConvertTo-Json -Compress)
 }
 
-# ---- the function alone -----------------------------------------------------
+# ---- the function alone, on invented trees -----------------------------------
 [IO.File]::WriteAllText("$env:RUNNER_TEMP\code.ps1", @'
-param($Path)
+param($Path, $Machine)
 $i = New-Object -ComObject WindowsInstaller.Installer
 $d = $i.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $i, @($Path, 0))
 $v = $d.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $d, @('SELECT `Value` FROM `Property` WHERE `Property`=''ProductCode'''))
 [void]$v.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $v, $null)
 $r = $v.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $v, $null)
-$r.GetType().InvokeMember('StringData', 'GetProperty', $null, $r, @(1))
+$code = $r.GetType().InvokeMember('StringData', 'GetProperty', $null, $r, @(1))
+$t = [IO.File]::ReadAllText($Machine); $a = $t.IndexOf('function ConvertTo-Packed'); $b = $t.IndexOf('# ', $a)
+Invoke-Expression $t.Substring($a, $b - $a)
+"$code $(ConvertTo-Packed $code)"
 '@)
-$code = [string](& $shell -NoProfile -ExecutionPolicy Bypass -File "$env:RUNNER_TEMP\code.ps1" "$Kit\service.msi")
-Check ($code -match '^\{[0-9A-F-]{36}\}$') "the product of the package is $code"
-# Its text, pointed at an invented tree and at a folder with the two packages.
-function Measure-Function([string]$Name, [string]$Tree, [bool]$Packages) {
+$code, $packed = [string](& $shell -NoProfile -ExecutionPolicy Bypass -File "$env:RUNNER_TEMP\code.ps1" "$Approved\service.msi" "$Approved\machine.ps1") -split ' '
+Check ($code -match '^\{[0-9A-F-]{36}\}$' -and $packed -match '^[0-9A-F]{32}$') "our product is $code, $packed"
+function Measure-Function([string]$Installer, [string]$Name, [string]$Tree) {
     $folder = (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP "function-$([guid]::NewGuid().ToString('N'))")).FullName
-    if ($Packages) { Copy-Item "$Kit\service.msi" $folder; Copy-Item $Legacy "$folder\anterior.msi" }
-    $text = [IO.File]::ReadAllText("$Kit\machine.ps1")
-    $places = [regex]::Matches($text, [regex]::Escape("HKLM:\$machine")).Count
-    if ($places -ne 1) { throw "The tree is written $places times" }
+    $text = [IO.File]::ReadAllText("$($kits[$Installer])\machine.ps1")
+    if ([regex]::Matches($text, [regex]::Escape("HKLM:\$machine")).Count -ne 1) { throw 'The tree is not written once' }
     $text = $text.Replace("HKLM:\$machine", "HKLM:\$Tree").Replace("`$SetupRoot = 'C:\Program Files\GourmelyPrint Setup'", "`$SetupRoot = '$folder'")
     $text += "`nSet-StrictMode -Version 2.0`n`$ErrorActionPreference = 'Stop'`n`$clock = [Diagnostics.Stopwatch]::StartNew()`nRemove-Registration '$code'`n[IO.File]::WriteAllText('$folder\seconds.txt', [string][int]`$clock.ElapsedMilliseconds)`nStart-Sleep -Milliseconds 300`n"
     [IO.File]::WriteAllText("$folder\one.ps1", $text, [Text.UTF8Encoding]::new($true))
-    # One part of ours and one of somebody else's in the same key.
-    $packed = [string](& $shell -NoProfile -ExecutionPolicy Bypass -Command "`$t = [IO.File]::ReadAllText('$Kit\machine.ps1'); `$i = `$t.IndexOf('function ConvertTo-Packed'); `$j = `$t.IndexOf('# ', `$i); Invoke-Expression `$t.Substring(`$i, `$j - `$i); ConvertTo-Packed '$code'; ConvertTo-Packed '{46f87398-9c96-477a-a2d7-a276f6b232e3}'") -split '\s+'
-    $part = $hive.CreateSubKey("$Tree\Components\$($packed[1])")
-    try { $part.SetValue($packed[0], 'ours'); $part.SetValue('0123456789ABCDEF0123456789ABCDEF', 'theirs') } finally { $part.Close() }
-    $keys = Get-Count "$Tree\Components"
+    # Twelve parts of ours, each shared with another program.
+    foreach ($i in 0..11) { $part = $hive.CreateSubKey("$Tree\Components\$('{0:X2}' -f ($i * 21))$('AB' * 15)"); try { $part.SetValue($packed, "ours $i"); $part.SetValue($foreign, "theirs $i") } finally { $part.Close() } }
+    $before1 = Get-Values "$Tree\Components"
     $process = Start-Process $shell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$folder\one.ps1`"" -PassThru -WindowStyle Hidden
     $null = $process.Handle
     $top = Watch-While { $process.Id } { $process.HasExited } 300
-    Check ($process.HasExited -and $process.ExitCode -eq 0) "$Name ended ($(if ($process.HasExited) { $process.ExitCode } else { 'still running' }))"
-    Add-Row $Name $keys ([Math]::Round([int][IO.File]::ReadAllText("$folder\seconds.txt") / 1000, 1)) $top
-    if (Test-Path "$folder\setup.log") { Get-Content "$folder\setup.log" | ForEach-Object { Write-Host "    $_" } }
-    $part = $hive.OpenSubKey("$Tree\Components\$($packed[1])")
-    try { Check ($null -eq $part.GetValue($packed[0]) -and $part.GetValue('0123456789ABCDEF0123456789ABCDEF') -eq 'theirs') "$Name`: ours went away and the other program's stayed" } finally { $part.Close() }
-    Check ((Get-Count "$Tree\Components") -eq $keys) "$Name`: no key was lost ($keys)"
+    Check ($process.HasExited -and $process.ExitCode -eq 0) "$Installer, $Name`: it ended"
+    $keys = Get-Count "$Tree\Components"
+    Add-Row $Installer $Name $keys ([Math]::Round([int][IO.File]::ReadAllText("$folder\seconds.txt") / 1000, 1)) $top
+    $after1 = [Collections.Generic.HashSet[string]]::new([string[]](Get-Values "$Tree\Components"))
+    $gone = @($before1 | Where-Object { !$after1.Contains($_) } | Sort-Object)
+    Check ($gone.Count -eq 12 -and !@($gone | Where-Object { $_ -notlike "*|$packed|ours *" }).Count -and $before1.Count - $after1.Count -eq 12) "$Installer, $Name`: exactly our 12 values went away, of $($before1.Count)"
+    , $gone
 }
-Say "this machine comes with $(Get-Count "$machine\Components") parts and $(Get-Count 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall') programs"
-Add-Years 'SOFTWARE\M649Lab\Components' ''
-Measure-Function 'till with years of use' 'SOFTWARE\M649Lab' $true
-Measure-Function 'the same, without its packages' 'SOFTWARE\M649Lab' $false
+Say "this machine comes with $(Get-Count "$machine\Components") parts and $(Get-Count $listed) programs"
+foreach ($size in 20000, 60000) {
+    Add-Years "SOFTWARE\M649Lab$size\Components" $size ''
+    $deleted = @{}
+    foreach ($installer in $kits.Keys) { $deleted[$installer] = Measure-Function $installer "$size parts" "SOFTWARE\M649Lab$size" }
+    Check (($deleted.approved -join "`n") -ceq ($deleted.new -join "`n")) "$size parts: both delete the same values, one by one"
+}
 
 # ---- the whole return by hand, as after an antivirus ---------------------------
-Add-Years "$machine\Components" 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'
+Add-Years "$machine\Components" 20000 $listed
 [void](New-NetFirewallRule -DisplayName 'Disposable bridge egress guard' -Profile Any -Program $exe -Direction Outbound -Action Block -Protocol TCP -RemotePort 80,443)
+$owned = @{}
 try {
-    New-Shop $Legacy
-    Set-Quiet
-    Invoke-SetupHere 0
-    Assert-New 'before the return'
-    Set-Quiet
-    Stop-Service GourmelyPrint -Force
-    foreach ($i in 1..20) { if (!@(Programs).Count) { break }; Start-Sleep -Milliseconds 500 }
-    Remove-Item $exe -Force
-    $keys = Get-Count "$machine\Components"
-    $back = Start-Setup '-GoBack' $root
-    $null = $back.Handle
-    $top = Watch-While { Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*setup.ps1*' } | ForEach-Object ProcessId } { $back.HasExited } 600
-    Check ($back.HasExited -and $back.ExitCode -eq 0) 'the return ended with 0'
-    $lines = @(Get-Content "$root\setup.log" -Encoding utf8); $lines | ForEach-Object { Write-Host "    $_" }
-    $from = @($lines | Where-Object { $_ -like '* previous-open' })[0]; $to = @($lines | Where-Object { $_ -like '* registration-removed' })[-1]
-    $begin = @($lines | Where-Object { $_ -like '* returning' })[-1]
-    $at = { param($line) [datetime]::ParseExact($line.Substring(0, 19), 'yyyy-MM-dd HH:mm:ss', $null) }
-    Add-Row 'whole return: from printing to the list' $keys (& $at $to).Subtract((& $at $from)).TotalSeconds $top
-    Say "it printed again $((& $at $from).Subtract((& $at $begin)).TotalSeconds) s after the return began"
-    $packed = [string](& $shell -NoProfile -ExecutionPolicy Bypass -Command "`$t = [IO.File]::ReadAllText('$Kit\machine.ps1'); `$i = `$t.IndexOf('function ConvertTo-Packed'); `$j = `$t.IndexOf('# ', `$i); Invoke-Expression `$t.Substring(`$i, `$j - `$i); ConvertTo-Packed '$code'")
-    $left = @(Get-Owned "$machine\Components" $packed)
-    Check (!$left.Count) "no part of Windows names 0.2.0 any more [$($left -join ', ')]"
-    Assert-Old 'after the return'
+    foreach ($installer in $kits.Keys) {
+        Say "======== the whole return, $installer"
+        $Kit = $kits[$installer]
+        New-Shop $Legacy
+        Invoke-SetupHere 0 '' $Kit
+        Assert-New $installer
+        $owned[$installer] = @((Get-Values "$machine\Components" $packed) | Sort-Object)
+        Set-Quiet
+        Stop-Service GourmelyPrint -Force
+        foreach ($i in 1..20) { if (!@(Programs).Count) { break }; Start-Sleep -Milliseconds 500 }
+        Remove-Item $exe -Force
+        $keys = Get-Count "$machine\Components"
+        $back = Start-Setup '-GoBack' $root
+        $null = $back.Handle
+        $top = Watch-While { Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*setup.ps1*' } | ForEach-Object ProcessId } { $back.HasExited } 600
+        Check ($back.HasExited -and $back.ExitCode -eq 0) "$installer`: the return ended with 0"
+        $lines = @(Get-Content "$root\setup.log" -Encoding utf8); $lines | ForEach-Object { Write-Host "    $_" }
+        $at = { param($Text, $Which) $line = @($lines | Where-Object { $_ -like "* $Text" })[$Which]; [datetime]::ParseExact($line.Substring(0, 19), 'yyyy-MM-dd HH:mm:ss', $null) }
+        $prints = & $at 'previous-open' 0
+        Add-Row $installer 'whole return: from printing to off the list' $keys ((& $at 'registration-removed' -1) - $prints).TotalSeconds $top
+        Say "$installer`: it printed again $(($prints - (& $at 'returning' -1)).TotalSeconds) s after the return began"
+        $left = @((Get-Values "$machine\Components" $packed) | ForEach-Object { $_ })
+        Check ($owned[$installer].Count -gt 0 -and !$left.Count) "$installer`: 0.2.0 owned $($owned[$installer].Count) value(s) and now none"
+        Check (!(Test-Path "HKLM:\$machine\Products\$packed") -and !(Test-Path "HKLM:\SOFTWARE\Classes\Installer\Products\$packed") -and !(Test-Path "HKLM:\$listed\$code")) "$installer`: Windows does not list it"
+        Assert-Old $installer
+        Reset-Computer
+    }
+    Check (($owned.approved -join "`n") -ceq ($owned.new -join "`n")) 'both took the same values away from the real registry'
 } catch { Show-Log; throw }
 $table | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
-$table | ConvertTo-Json | Set-Content (Join-Path $env:RUNNER_TEMP "return-$Which.json")
-$most = ($table | Measure-Object Handles -Maximum).Maximum
-if ($Which -eq 'before') { Check ($most -gt 20000) "the approved one opens $most handles: the lab sees the fault" }
-else { Check ($most -lt 5000) "this one never opens more than $most handles" }
+$table | ConvertTo-Json | Set-Content (Join-Path $env:RUNNER_TEMP 'return.json')
+foreach ($row in $table) {
+    if ($row.Installer -eq 'approved') { Check ($row.Handles -gt 15000) "approved, $($row.What): $($row.Handles) handles; the lab sees the fault" }
+    else { Check ($row.Handles -lt 5000 -and $row.Seconds -lt 10) "new, $($row.What): $($row.Handles) handles, $($row.Seconds) s" }
+}
 exit 0

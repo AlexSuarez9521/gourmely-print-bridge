@@ -636,7 +636,7 @@ function Repair-OldProgram($State) {
         }
     }
 }
-# After the previous program is open: first it prints, then this.
+# After the previous program is open: this reads thousands of keys.
 function Remove-NewRegistration {
     foreach ($row in @(Get-Registration | Where-Object { [version]$_.Version -ge [version]'0.2.0' })) { Remove-Registration $row.Code }
 }
@@ -664,35 +664,6 @@ function ConvertTo-Packed([string]$Code) {
     $pairs = { param($text) -join (0..($text.Length / 2 - 1) | ForEach-Object { & $turn $text.Substring($_ * 2, 2) }) }
     (& $turn $parts[0]) + (& $turn $parts[1]) + (& $turn $parts[2]) + (& $pairs $parts[3]) + (& $pairs $parts[4])
 }
-# The parts of a product, as its own package declares them. Nothing if neither of
-# the two packages kept here is that product.
-function Get-PackageParts([string]$Code) {
-    $ask = { param($Object, [string]$Name, [string]$Kind, [object[]]$Values) $Object.GetType().InvokeMember($Name, $Kind, $null, $Object, $Values) }
-    $held = New-Object Collections.ArrayList
-    try {
-        $installer = New-Object -ComObject WindowsInstaller.Installer
-        [void]$held.Add($installer)
-        foreach ($file in 'service.msi', 'anterior.msi') {
-            $path = Join-Path $SetupRoot $file
-            if (![IO.File]::Exists($path)) { continue }
-            $package = & $ask $installer 'OpenDatabase' 'InvokeMethod' @($path, 0)
-            [void]$held.Add($package)
-            $rows = foreach ($query in "SELECT ``Value`` FROM ``Property`` WHERE ``Property``='ProductCode'", 'SELECT `ComponentId` FROM `Component`') {
-                $view = & $ask $package 'OpenView' 'InvokeMethod' @($query)
-                [void]$held.Add($view)
-                [void](& $ask $view 'Execute' 'InvokeMethod' $null)
-                while ($record = & $ask $view 'Fetch' 'InvokeMethod' $null) {
-                    [void]$held.Add($record)
-                    & $ask $record 'StringData' 'GetProperty' @(1)
-                }
-                [void](& $ask $view 'Close' 'InvokeMethod' $null)
-            }
-            if (@($rows)[0] -eq $Code) { return @($rows)[1..(@($rows).Count - 1)] | Where-Object { $_ } }
-        }
-    } finally {
-        for ($i = $held.Count - 1; $i -ge 0; $i--) { if ($held[$i]) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($held[$i]) } }
-    }
-}
 # Only after returning by hand. While Windows believes that the new program is
 # installed, installing it again would do nothing at all.
 function Remove-Registration([string]$Code) {
@@ -707,18 +678,13 @@ function Remove-Registration([string]$Code) {
     foreach ($path in "HKLM:\SOFTWARE\Classes\Installer\UpgradeCodes\$family", "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UpgradeCodes\$family") {
         if (Test-Path -LiteralPath $path) { Remove-ItemProperty -LiteralPath $path -Name $packed -ErrorAction SilentlyContinue }
     }
-    # Windows keeps one key for each part of every program, tens of thousands in an
-    # old computer. Only ours are opened, one at a time, and each one is closed:
-    # walking them all once held 180,000 open while the till waited (31 Dec 2026).
+    # One key for each part of every program: tens of thousands in an old computer.
+    # Get-ChildItem would leave all of them open; here each one is closed.
     $all = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($machine.Substring(6) + '\Components')
     if ($all) {
         try {
-            $names = @()
-            try { $names = @(Get-PackageParts $Code | ForEach-Object { ConvertTo-Packed $_ }) } catch { Write-SetupLog 'parts-not-read' $_ }
-            Write-SetupLog "parts-of-the-package $($names.Count)"
-            if (!$names.Count) { $names = $all.GetSubKeyNames() }
-            foreach ($name in $names) {
-                $part = $all.OpenSubKey($name)
+            foreach ($name in $all.GetSubKeyNames()) {
+                try { $part = $all.OpenSubKey($name) } catch { continue }
                 if (!$part) { continue }
                 try { $mine = $null -ne $part.GetValue($packed) } finally { $part.Close() }
                 if ($mine) { Remove-ItemProperty -LiteralPath "$machine\Components\$name" -Name $packed }
