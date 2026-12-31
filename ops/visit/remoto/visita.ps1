@@ -1,6 +1,6 @@
 # Runs on the shop computer (Windows PowerShell 5.1), copied by `visita.sh copiar`.
 # Answers KEY=VALUE in ASCII and ends with FIN=1. No secret is ever written.
-[CmdletBinding()]param([string]$Haz, [string]$Nombre = '', [string]$Desde = '', [string]$Titulo = '', [string]$Huella = '', [switch]$Otra)
+[CmdletBinding()]param([string]$Haz, [string]$Nombre = '', [string]$Desde = '', [string]$Titulo = '', [string]$Huella = '', [switch]$Otra, [switch]$SinAviso)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $Base = $PSScriptRoot
@@ -8,6 +8,7 @@ $Kit = "$Base\kit"
 $Runs = "$Base\corridas"
 $Setup = 'C:\Program Files\GourmelyPrint Setup'
 $ProgramDir = 'C:\Program Files\GourmelyPrint Bridge'
+$Sign = 'C:\Program Files\GourmelyPrint Visita'
 $StationFile = 'C:\ProgramData\GourmelyPrint\config.json'
 $PS = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
 $Scanner = 'C:\Program Files\Windows Defender\MpCmdRun.exe'
@@ -22,21 +23,75 @@ function Get-Run([string]$Name) { Quiet { Get-ScheduledTask -TaskName (TaskName 
 # A task of this computer is not part of the session, so the work goes on.
 function Start-Run([string]$Name) {
     $began = "$Runs\$Name.inicio"; $ended = "$Runs\$Name.salida"
-    if ($Otra) {
-        if ((Get-Run $Name) -and !(Test-Path $ended)) { 'YA=corre'; return }
-        $stamp = Get-Date -Format 'HHmmss'
-        foreach ($file in $began, $ended, "$Runs\$Name.texto") { if (Test-Path $file) { Rename-Item $file "$(Split-Path $file -Leaf).$stamp" } }
+    $task = Get-Run $Name
+    if ($task -and $task.State -eq 'Running' -and !(Test-Path $ended)) { 'YA=corre'; return }
+    if (!$Otra -and (Test-Path $ended)) { 'YA=termino'; return }
+    # The work before this one can still be taking its notice away.
+    for ($i = 0; $i -lt 45; $i++) {
+        $busy = @(Get-ScheduledTask | Where-Object { $_.TaskName -like 'VisitaAlex-*' -and $_.TaskName -ne (TaskName 'cartel') -and $_.State -eq 'Running' })
+        if (!$busy.Count) { break }
+        Start-Sleep -Seconds 1
     }
-    if (Test-Path $ended) { 'YA=termino'; return }
+    if ($busy.Count) { throw "still working: $($busy[0].TaskName)" }
+    if ($Otra) {
+        $stamp = Get-Date -Format 'HHmmss'
+        foreach ($file in $began, $ended, "$Runs\$Name.texto", "$Runs\$Name.cartel", "$Runs\$Name.sinaviso") { if (Test-Path $file) { Rename-Item $file "$(Split-Path $file -Leaf).$stamp" } }
+    }
     if (Test-Path $began) { 'YA=empezo'; return }
     $action = New-ScheduledTaskAction -Execute $PS -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Base\visita.ps1 -Haz trabajo -Nombre $Name"
     $who = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
     $how = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Priority 4 -ExecutionTimeLimit (New-TimeSpan -Minutes 40)
     Register-ScheduledTask -TaskName (TaskName $Name) -TaskPath '\' -Action $action -Principal $who -Settings $how -Force | Out-Null
+    if ($SinAviso) { [IO.File]::WriteAllText("$Runs\$Name.sinaviso", '') }
     [IO.File]::WriteAllText($began, [string][datetime]::UtcNow.Ticks)
     Start-ScheduledTask -TaskName (TaskName $Name) -TaskPath '\'
     'YA=no'
 }
+# ---- the notice on the screen of the person -----------------------------------
+# Put up here, by the work itself, so that it does not depend on the connection.
+# The installer has its own, but that one opens at the same time as the first
+# change, and nobody had looked whether it was really on the screen.
+function Set-Sign([string]$Word) { [IO.File]::WriteAllText("$Sign\estado.txt", "$Word|$PID") }
+function Get-SignRows([string]$Path) { if (Test-Path $Path) { @(@((Read-Shared $Path) -split "`r?`n") | Where-Object { $_ }) } else { @() } }
+function Test-SignRow([string]$Row) { $n = @(($Row -split '\|')[2] -split '/'); $n.Count -eq 2 -and $n[0] -eq $n[1] -and [int]$n[0] -gt 0 }
+function Show-Sign([string]$Word, [int]$Seconds) {
+    $shell = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'")
+    if (!$shell.Count) { return 'nobody is signed in' }
+    Remove-Sign
+    New-Item -ItemType Directory "$Sign\visto" | Out-Null
+    Copy-Item "$Base\cartel.ps1" "$Sign\cartel.ps1"
+    # The person may only write down there what was seen.
+    & 'C:\Windows\System32\icacls.exe' "$Sign\visto" /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+    Set-Sign $Word
+    $action = New-ScheduledTaskAction -Execute $PS -Argument "-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Sign\cartel.ps1`""
+    $who = New-ScheduledTaskPrincipal -UserId ([string](Invoke-CimMethod -InputObject $shell[0] -MethodName GetOwnerSid).Sid) -LogonType Interactive -RunLevel Limited
+    $how = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Priority 4 -ExecutionTimeLimit (New-TimeSpan -Minutes 45)
+    Register-ScheduledTask -TaskName (TaskName 'cartel') -TaskPath '\' -Action $action -Principal $who -Settings $how -Force | Out-Null
+    Start-ScheduledTask -TaskName (TaskName 'cartel') -TaskPath '\'
+    for ($i = 0; $i -lt $Seconds * 2; $i++) {
+        $rows = @(Get-SignRows "$Sign\visto\visto.txt")
+        # Two looks in a row: open, painted and above the rest.
+        if ($rows.Count -ge 2 -and (Test-SignRow $rows[-1]) -and (Test-SignRow $rows[-2])) { return 'visible' }
+        Start-Sleep -Milliseconds 500
+    }
+    "not seen on the screen in $Seconds seconds: $(if ($rows.Count) { $rows[-1] } else { 'it did not open' })"
+}
+# The last word stays ten seconds after somebody could read it, and then it goes away.
+function Close-Sign([string]$Word, [string]$Name) {
+    if (!(Test-Path "$Sign\estado.txt")) { return }
+    Set-Sign $Word
+    $ever = @(Get-SignRows "$Sign\visto\visto.txt" | Where-Object { Test-SignRow $_ }).Count
+    for ($i = 0; $i -lt 50 -and $ever; $i++) { if (@(Get-SignRows "$Sign\visto\visto.txt" | Where-Object { $_ -like "*|$Word|*" -and (Test-SignRow $_) } | Select-Object -Unique).Count -ge 10) { break }; Start-Sleep -Milliseconds 500 }
+    Set-Sign 'fin'
+    for ($i = 0; $i -lt 10; $i++) { if ((Get-Run 'cartel').State -ne 'Running') { break }; Start-Sleep -Milliseconds 500 }
+    if (Test-Path "$Sign\visto\visto.txt") { Copy-Item "$Sign\visto\visto.txt" "$Runs\$Name.cartel" -Force }
+    Remove-Sign
+}
+function Remove-Sign {
+    if (Get-Run 'cartel') { Quiet { Stop-ScheduledTask -TaskName (TaskName 'cartel') -TaskPath '\' }; Quiet { Unregister-ScheduledTask -TaskName (TaskName 'cartel') -TaskPath '\' -Confirm:$false } }
+    if (Test-Path $Sign) { Quiet { Remove-Item -LiteralPath $Sign -Recurse -Force } }
+}
+function Get-Phase { Quiet { (Read-Shared "$Setup\state.json" | ConvertFrom-Json).Phase } }
 function Invoke-Run([string]$Name) {
     $code = 99; $text = ''
     # In PowerShell 5.1 a line of a program on the error channel would stop us.
@@ -51,14 +106,26 @@ function Invoke-Run([string]$Name) {
                     if ($LASTEXITCODE -ne 0 -or $text -notmatch 'PREVIO=bien') { $code = 30 }
                 }
             }
-            'instalar' { $text = (& $PS -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$Kit\setup.ps1" 2>&1 | Out-String); $code = $LASTEXITCODE }
-            'volver' { $text = (& $PS -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$Setup\setup.ps1" -GoBack 2>&1 | Out-String); $code = $LASTEXITCODE }
+            'instalar' {
+                $shown = Quiet { Show-Sign 'instalando' 60 }
+                $text = "AVISO: $shown`r`n"
+                # Nothing changed yet. Without a notice somebody could switch it off.
+                if ($shown -ne 'visible' -and !(Test-Path "$Runs\$Name.sinaviso")) { $code = 40; break }
+                $text += (& $PS -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$Kit\setup.ps1" 2>&1 | Out-String); $code = $LASTEXITCODE }
+            # The way back does not depend on the notice, and waits little for it.
+            'volver' { $text = "AVISO: $(Quiet { Show-Sign 'volviendo' 15 })`r`n"; $text += (& $PS -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$Setup\setup.ps1" -GoBack 2>&1 | Out-String); $code = $LASTEXITCODE }
             default { $text = 'unknown work' }
         }
     } catch { $text += $_.Exception.Message }
     [IO.File]::WriteAllText("$Runs\$Name.texto", $text)
     [IO.File]::WriteAllText("$Runs\$Name.nuevo", [string]$code)
     Move-Item "$Runs\$Name.nuevo" "$Runs\$Name.salida" -Force
+    # The answer is already written. If the installer's own task still works, the
+    # notice stays with it.
+    for ($i = 0; $i -lt 200 -and $code -eq 1 -and (Quiet { Get-ScheduledTask -TaskName 'GourmelyPrint Setup' -TaskPath '\' -ErrorAction Stop }) -and (Get-Phase) -notin 'done', 'returned'; $i++) { Start-Sleep -Seconds 3 }
+    $end = switch (Get-Phase) { 'done' { 'listo' } 'returned' { 'regreso' } default { 'sin-cambios' } }
+    if ($code -eq 40) { $end = 'sin-cambios' }
+    try { Close-Sign $end $Name } catch { Quiet { Remove-Sign } }
     Quiet { Unregister-ScheduledTask -TaskName (TaskName $Name) -TaskPath '\' -Confirm:$false }
 }
 # Looking must never get in the way of the installer, which replaces this file.
@@ -82,7 +149,18 @@ function Show-Run([string]$Name) {
     if ((Test-Path $state) -and [IO.File]::GetLastWriteTimeUtc($state) -ge $start) { $phase = Quiet { (Read-Shared $state | ConvertFrom-Json).Phase } }
     "FASE=$phase"
     "TAREA_SETUP=$(@(Get-ScheduledTask | Where-Object { $_.TaskName -eq 'GourmelyPrint Setup' }).Count)"
-    "AVISO=$(@(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*GourmelyPrint Aviso\aviso.ps1*' }).Count)"
+    $rows = @(Get-SignRows "$Runs\$Name.cartel"); if (!$rows.Count) { $rows = @(Get-SignRows "$Sign\visto\visto.txt") }
+    "AVISO_CERRADO=$(if ($code -and !(Test-Path "$Sign\estado.txt")) { 'si' } else { 'no' })"
+    $good = @($rows | Where-Object { Test-SignRow $_ })
+    if ($good.Count) {
+        # Holes count from the first time it was seen.
+        $from = [array]::IndexOf($rows, $good[0])
+        $holes = @($rows[$from..($rows.Count - 1)] | Where-Object { !(Test-SignRow $_) }).Count
+        "AVISO=$(($good[0] -split '\|')[0]) a $(($good[-1] -split '\|')[0])"
+        "AVISO_PANTALLAS=$(($good[-1] -split '\|')[2])"
+        "AVISO_HUECOS=$holes"
+        "AVISO_FINAL=$(@($good | Where-Object { ($_ -split '\|')[1] -notin 'instalando', 'volviendo' } | Select-Object -Unique).Count)"
+    }
     if ($code -and (Test-Path "$Runs\$Name.texto")) { "TEXTO=$(B64 ([IO.File]::ReadAllText("$Runs\$Name.texto")))" }
     if (Test-Path "$Setup\setup.log") { "BITACORA=$(B64 ((@(Get-Content "$Setup\setup.log" -Encoding UTF8) | Select-Object -Last 25) -join "`n"))" }
 }
@@ -176,10 +254,12 @@ function Send-Ask([string]$Ask, [string]$Secret) {
 # ---- what our own trials left -----------------------------------------------------
 # Exact names. Anything else of this computer is not ours to delete.
 $Ours = 'C:\Program Files\GourmelyPrint Trial', 'C:\Program Files\GourmelyPrint Trial 2026-12-27', 'C:\Program Files\GourmelyPrint Trial 2026-12-30 2250',
-    "$(Split-Path $Base)\lab018\kit-816", 'C:\Users\Public\pantalla.ps1', 'C:\Users\Public\aviso-fin.txt'
+    "$(Split-Path $Base)\lab018\kit-816", 'C:\Users\Public\pantalla.ps1', 'C:\Users\Public\aviso-fin.txt',
+    # Only if the power went in the middle: the work itself takes these away.
+    'C:\Program Files\GourmelyPrint Visita'
 function Get-Leftovers {
     foreach ($path in $Ours) { if (Test-Path -LiteralPath $path) { "carpeta|$path" } }
-    foreach ($task in @(Get-ScheduledTask | Where-Object { $_.TaskPath -eq '\' -and ($_.TaskName -like 'GourmelyPrint-Trial*' -or $_.TaskName -eq 'AvisoPantalla') })) { "tarea|$($task.TaskName)" }
+    foreach ($task in @(Get-ScheduledTask | Where-Object { $_.TaskPath -eq '\' -and ($_.TaskName -like 'GourmelyPrint-Trial*' -or $_.TaskName -eq 'AvisoPantalla' -or $_.TaskName -like 'VisitaAlex-*') })) { "tarea|$($task.TaskName)" }
     $shell = New-Object -ComObject WScript.Shell
     # The common desktop is also one of the folders of C:\Users: each icon once.
     $seen = @{}

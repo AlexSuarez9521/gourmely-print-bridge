@@ -46,7 +46,7 @@ jobs:
         env:
           LAB_ENVIRONMENT: ${{ runner.environment }}
         run: ./ops/visit/lab.ps1 -Candidate (Resolve-Path candidate).Path -Legacy (Resolve-Path input/legacy.msi).Path -Road '${{ matrix.road }}'
-      - name: Keep what each step said, the papers and the picture of the notice
+      - name: Keep what each step said, the papers and the pictures of the screen
         if: always()
         uses: actions/upload-artifact@v7
         with:

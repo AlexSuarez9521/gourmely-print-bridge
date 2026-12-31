@@ -50,7 +50,7 @@ insistir() { local i; for i in 1 2 3 4 5 6; do remoto "$@" && return 0; [ -n "$(
 servidor() { OUT=$(bash "$O/o.sh" "$V/$1" 2>&1); printf '%s\n' "$OUT" | grep -q '^ESTACION_HACE='; }
 ayudante() {
   timeout 40 ssh $SSH "$EQUIPO" "if not exist $RV\\kit mkdir $RV\\kit" </dev/null || parar "no hay conexión (código $?)."
-  timeout 60 scp -q $SSH "$V/remoto/visita.ps1" "$EQUIPO:visita/visita.ps1" </dev/null || parar "no pasó el ayudante (código $?). Pide otra vez «$PASO»."
+  timeout 60 scp -q $SSH "$V/remoto/visita.ps1" "$V/remoto/cartel.ps1" "$EQUIPO:visita/" </dev/null || parar "no pasó el ayudante (código $?). Pide otra vez «$PASO»."
 }
 num() { case "$1" in ''|*[!0-9]*) echo 999999;; *) echo "$1";; esac; }
 
@@ -81,18 +81,19 @@ equipo() {
 
 # ---- trabajo largo, allá -----------------------------------------------------
 # Deja en COD el código de salida, en FASE cómo quedó, y no corta el trabajo.
+visto_aviso=''
 largo() {
-  local n; n=$1-$(hoy); local otra=''; [ "$MAS" = otra ] && otra='-Otra'
-  if ! insistir 40 "-Haz lanzar -Nombre $n $otra"; then
+  local n; n=$1-$(hoy); local otra=''; [ "$MAS" = otra ] && otra='-Otra'; [ "$MAS" = sin-aviso ] && otra='-Otra -SinAviso'
+  if ! insistir 90 "-Haz lanzar -Nombre $n $otra"; then
     remoto 30 "-Haz seguir -Nombre $n" && [ "$(val CORRE)" != nunca ] || { ve "allá dijo: $(printf '%s' "$OUT" | tail -2) (código $RC)"; parar "no se pudo empezar. No cambió nada. Pide otra vez el mismo paso."; }
   fi
   case $(val YA) in empezo|corre) ve "ya estaba en marcha: solo se mira";; termino) ve "ya había terminado: este es el resultado";; esac
-  local t0 visto='' perdida=0 f; t0=$(date +%s); AVISO=0
+  local t0 visto='' perdida=0 f; t0=$(date +%s)
   while :; do
     if remoto 40 "-Haz seguir -Nombre $n"; then
       [ $perdida = 1 ] && ve "volvió la conexión"; perdida=0
       f=$(texto BITACORA | tail -1 | cut -c12-110); FASE=$(val FASE)
-      [ "$(num "$(val AVISO)")" -gt 0 ] && [ "$(val AVISO)" != "" ] && AVISO=1
+      [ -z "$visto_aviso" ] && [ -n "$(val AVISO)" ] && { visto_aviso=1; ve "bien  el aviso ya está en $(val AVISO_PANTALLAS) pantallas, encima de todo"; }
       [ -n "$f" ] && [ "$f" != "$visto" ] && { ve "va en: $f"; visto=$f; }
       COD=$(val SALIDA); local c ts; c=$(val CORRE); ts=$(val TAREA_SETUP)
       case $c in
@@ -108,6 +109,13 @@ largo() {
     if [ $(( $(date +%s) - t0 )) -ge "$LIMITE" ]; then echo "SIGUE TRABAJANDO: no toquen nada. Pide otra vez «visita.sh $PASO»."; fin 3; fi
     sleep "$PAUSA"
   done
+}
+aviso() { # se miró la pantalla de verdad, segundo a segundo
+  local i; for i in 1 2 3 4 5 6 7 8; do [ "$(val AVISO_CERRADO)" = si ] && break; sleep "$PAUSA"; insistir 40 "-Haz seguir -Nombre $1-$(hoy)"; done
+  if [ -z "$(val AVISO)" ]; then ve "nota  el aviso no se vio en la pantalla"; return; fi
+  ve "bien  el aviso se vio de $(val AVISO), en $(val AVISO_PANTALLAS) pantallas; el «ya se puede usar», $(val AVISO_FINAL) s"
+  [ "$(val AVISO_CERRADO)" = si ] || ve "nota  el aviso todavía no se ha quitado; se quita solo cuando el trabajo termina"
+  [ "$(val AVISO_HUECOS)" = 0 ] || ve "nota  algo lo tapó $(val AVISO_HUECOS) s"
 }
 muestra() {
   echo "CÓDIGO DE SALIDA DEL $1: $COD"; ve "tardó allá: $(val SEGUNDOS) s como máximo; quedó en: ${FASE:-sin fase}"
@@ -188,17 +196,18 @@ instalar)
   hecho antivirus
   di "Ahora sí lo voy a instalar: va a salir un aviso grande en la pantalla; por favor no toquen ni apaguen nada hasta que yo les diga."
   if ! insistir 40 "-Haz seguir -Nombre instalar-$(hoy)"; then parar "no hay conexión. No ha cambiado nada."; fi
-  if [ "$(val CORRE)" = nunca ] || [ "$MAS" = otra ]; then
+  if [ "$(val CORRE)" = nunca ] || [ "$MAS" = otra ] || [ "$MAS" = sin-aviso ]; then
     [ "$MAS" = otra ] && { [ -e "$R/segunda" ] && parar "ya se intentó dos veces. No instalar hoy."; }
     libre; equipo; exige "versión de hoy" "$(val VERSION)" 0.1.9
     [ $MAL = 0 ] || parar "algo cambió desde que se miró. No se ha instalado nada."
     [ "$MAS" = otra ] && : >"$R/segunda"
   fi
   largo instalar; muestra INSTALADOR
-  [ "$AVISO" = 1 ] && ve "bien  el aviso salió en la pantalla" || ve "nota  no se alcanzó a ver el aviso; pregúntale al dueño si salió"
+  aviso instalar
   [ "$COD" = 0 ] && [ "$FASE" = returned ] && parar "se instaló, pero después se volvió al programa de antes. No repetir hoy; para otro día, «visita.sh otra-noche»."
   case $COD in
     0) seguir "visita.sh comprobar";;
+    40) parar "el aviso no salió en la pantalla y no se cambió nada. Que cierren lo que esté abierto y «visita.sh instalar otra». Si vuelve a pasar, con el dueño cuidando el computador: «visita.sh instalar sin-aviso».";;
     10) di "No se dejó instalar hoy; quedó el programa de siempre y pueden trabajar normal."
         echo "QUEDÓ EL PROGRAMA DE ANTES. No repetir hoy. Un papel para cerrar: «visita.sh papel-regreso»."; fin 10;;
     *) parar "no se instaló. Lee lo que «dijo»: si nada cambió y se puede arreglar, una sola vez más con «visita.sh instalar otra». Si no, hasta aquí.";;
@@ -251,7 +260,7 @@ volver)
     for i in $(seq 1 120); do [ "$(num "$(val ESCRITORIOS)")" -ge 1 ] && [ -n "$(val ESCRITORIOS)" ] && break
       [ "$i" = 1 ] && di "Entra con la clave de siempre, por favor; el programa de antes la necesita."; sleep "$PAUSA"; estado; done
     [ "$(val ESCRITORIOS)" = 0 ] && parar "nadie ha entrado con la clave. El programa nuevo sigue puesto. Que entren y pide otra vez «visita.sh volver»."
-    largo volver; muestra REGRESO
+    largo volver; muestra REGRESO; aviso volver
     [ "$COD" = 0 ] || [ "$COD" = 10 ] || parar "no terminó de volver. Espera cinco minutos y pide «visita.sh volver otra»."
     for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24; do estado && [ "$(val CONECTADO)" = True ] && break; sleep "$PAUSA"; done
   fi
@@ -277,8 +286,9 @@ mañana)
   servidor servidor-manana.sql || { ve "MAL   el servidor no contestó"; MAL=1; }
   printf '%s\n' "$OUT" | grep -E '^(HOY_|ULTIMA)' | sed 's/^/   /'
   hasta "segundos desde que la estación saludó" "$(val ESTACION_HACE)" 90; exige "papeles esperando de más" "$(val ATASCADOS)" 0; exige "papeles fallidos" "$(val MALOS)" 0
-  if estado; then nuevo; ve "      escritorios abiertos: $(val ESCRITORIOS)"; else ve "MAL   el computador no contesta"; MAL=1; fi
-  if insistir 60 "-Haz amenazas"; then exige "avisos del antivirus sobre el programa" "$(val AMENAZAS)" 0; exige "protección encendida" "$(val PROTECCION)" True; else ve "MAL   no contestó lo del antivirus"; MAL=1; fi
+  A=''; if estado; then [ "$(val EXE)" = $NUEVO ] && [ "$(val SERVICIO)" = Running ] || A=1; nuevo; ve "      escritorios abiertos: $(val ESCRITORIOS)"; else ve "MAL   el computador no contesta"; MAL=1; fi
+  if insistir 60 "-Haz amenazas"; then [ "$(val AMENAZAS)" = 0 ] || A=1; exige "avisos del antivirus sobre el programa" "$(val AMENAZAS)" 0; exige "protección encendida" "$(val PROTECCION)" True; else ve "MAL   no contestó lo del antivirus"; MAL=1; fi
+  [ -z "$A" ] || parar "el programa nuevo no está trabajando; pudo ser el antivirus. Que entren con la clave y, ya, «visita.sh volver». No saques nada de la cuarentena."
   [ $MAL = 0 ] || parar "mira las líneas MAL. Si una comanda no sale: «visita.sh volver» y la guía."
   echo "SEGUIR: todo bien. Quédate mirando la primera comanda y el primer recibo; repite este paso cuando quieras."; fin 0;;
 otra-noche) # empezar de cero otro día; guarda lo de esta visita

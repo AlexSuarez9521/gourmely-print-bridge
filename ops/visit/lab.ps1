@@ -43,16 +43,29 @@ function Start-Printer {
 }
 function Stop-Printer { Set-Content "$work\printer.stop" 'x'; if ($printer) { [void]$printer.WaitForExit(15000) } }
 function Get-Desktop { @(Get-Process explorer -ErrorAction SilentlyContinue) }
-function Save-Screen([string]$Name) {
-    try {
-        Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-        $size = [Windows.Forms.SystemInformation]::VirtualScreen
-        $image = [Drawing.Bitmap]::new($size.Width, $size.Height)
-        $canvas = [Drawing.Graphics]::FromImage($image)
-        $canvas.CopyFromScreen($size.Left, $size.Top, 0, 0, $size.Size)
-        $image.Save("$keep\$Name.png"); $canvas.Dispose(); $image.Dispose()
-        Say "picture: $Name.png"
-    } catch { Say "no picture of the screen: $($_.Exception.Message)" }
+# The POS of a shop is a browser over the whole screen. The notice has to be above.
+. "$PSScriptRoot/lab-look.ps1"
+$camera = $null
+function Start-Camera {
+    [IO.File]::WriteAllText("$work\pos.html", '<html><title>POS</title><body style="margin:0;background:#1f6feb;overflow:hidden"></body></html>')
+    $edge = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe" | Where-Object { Test-Path $_ })[0]
+    [void](Start-Process $edge -ArgumentList "--kiosk `"file:///$("$work/pos.html".Replace('\', '/'))`" --edge-kiosk-type=fullscreen --no-first-run --no-default-browser-check --disable-sync --hide-crash-restore-bubble --user-data-dir=`"$work\edge`"" -PassThru)
+    $script:camera = Start-Process pwsh -ArgumentList "-NoProfile -File `"$PSScriptRoot\lab-camera.ps1`" -Folder `"$keep`" -Stop `"$work\camera.stop`"" -PassThru -WindowStyle Hidden
+    foreach ($i in 1..60) { if (@(Get-Looks | Select-Object -Last 3 | Where-Object { $_ -like '*|browser' }).Count -eq 3) { break }; Start-Sleep -Milliseconds 500 }
+    Check (@(Get-Looks | Select-Object -Last 3 | Where-Object { $_ -like '*|browser' }).Count -eq 3) "a browser covers the whole screen [$(Get-Looks | Select-Object -Last 1)]"
+    # A check that cannot go red proves nothing: with only the browser, it must.
+    $red = @(Get-NoticeFaults (Get-Looks) ([datetime]::Now.AddSeconds(-1)) ([datetime]::Now))
+    Check ($red.Count -ge 2) "without the notice this check is red: $($red -join '; ')"
+}
+function Get-Looks { if (Test-Path "$keep\screen.txt") { @(Get-Content "$keep\screen.txt") } else { @() } }
+function Stop-Camera { Set-Content "$work\camera.stop" 'x'; if ($camera) { [void]$camera.WaitForExit(15000) }; Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue }
+# By the installer's own record: its first change and its end.
+function Test-Notice([string]$First, [string]$Last, [string]$Name) {
+    $lines = @(Get-Content "$root\setup.log" -Encoding utf8)
+    $at = foreach ($word in $First, $Last) { [datetime]::ParseExact(@($lines | Where-Object { $_ -like "* $word" })[-1].Substring(0, 19), 'yyyy-MM-dd HH:mm:ss', $null) }
+    $faults = @(Get-NoticeFaults (Get-Looks) $at[0] $at[1])
+    $said = ''; foreach ($row in Get-Looks) { $when, $what = $row -split '\|'; if ($what -ne $said) { Write-Host "    screen $when $what"; $said = $what } }
+    Check (!$faults.Count) "$Name`: the notice was on the screen, above the browser, from before '$First' ($($at[0].ToString('HH:mm:ss'))) until after '$Last' ($($at[1].ToString('HH:mm:ss'))) $($faults -join '; ')"
 }
 function Set-Shop {
     # Otherwise the programs would call GitHub and production.
@@ -63,6 +76,8 @@ function Set-Shop {
 }
 # Hosted machines come with the antivirus turned off and the whole disk excluded.
 function Set-Antivirus {
+    # On 31 Dec one machine answered at once and the other said «Provider load failure».
+    foreach ($turn in 1..6) { try { Start-Service WinDefend -ErrorAction Stop; [void](Get-MpPreference -ErrorAction Stop); break } catch { Say "antivirus, turn $turn`: $($_.Exception.Message)"; Start-Sleep -Seconds 10 } }
     Remove-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Advanced Threat Protection' -Name ForceDefenderPassiveMode -ErrorAction SilentlyContinue
     try {
         $now = Get-MpPreference
@@ -172,28 +187,24 @@ function Install-WithCuts {
     $first = "$keep\instalar-1.txt"
     Say '================ visita.sh instalar (the connection will be cut, and then this side dies)'
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    $near = Start-Process $bash -ArgumentList "--login -c `"$cd instalar`"" -PassThru -WindowStyle Hidden -RedirectStandardOutput $first
-    $notice = $null; $since = $null
+    $near = Start-Process $bash -ArgumentList "--login -c `"$cd instalar > '$($first.Replace('\', '/'))' 2>&1`"" -PassThru -WindowStyle Hidden
+    $notice = $null
     while ($timer.Elapsed.TotalSeconds -lt 420) {
         if (!$notice) {
-            $notice = Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*GourmelyPrint Aviso\aviso.ps1*' } | Select-Object -First 1
+            $notice = Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*GourmelyPrint Visita\cartel.ps1*' } | Select-Object -First 1
             if ($notice) {
                 $owner = (Invoke-CimMethod -InputObject $notice -MethodName GetOwner).User
                 Say "the notice is open: user $owner, session $($notice.SessionId)"
                 Check ($owner -eq $env:USERNAME -and $notice.SessionId -eq @(Get-Desktop)[0].SessionId) 'the notice is on the desktop of the person who is signed in'
             }
         }
-        $now = Phase
-        if ($now -in 'installing', 'checking' -and !$since) { $since = $timer.Elapsed.TotalSeconds }
-        # The notice opens in the same second; give it a moment to be seen.
-        if ($now -in 'done', 'returned' -or ($since -and ($notice -or $timer.Elapsed.TotalSeconds - $since -gt 5))) { break }
+        if ((Phase) -in 'installing', 'checking', 'done', 'returned') { break }
         if ($near.HasExited) { break }
         Start-Sleep -Milliseconds 300
     }
     Say "phase '$(Phase)' after $([int]$timer.Elapsed.TotalSeconds) s: cutting the connection"
     $during = Phase
     Stop-Remote
-    Save-Screen 'aviso-instalando'
     Start-Sleep -Seconds 9
     $task = @(Get-ScheduledTask | Where-Object TaskName -like 'VisitaAlex-instalar*' | ForEach-Object { "$($_.State) as $($_.Principal.UserId)" }) -join ', '
     Say "without connection: task [$task], phase '$(Phase)'"
@@ -223,6 +234,8 @@ try {
     Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -Name AutoRestartShell -Value 0
     Start-Printer
     Step-Look
+    if ($Road -eq 'completa') { Check (!$notProved.Count) 'the antivirus of Windows is on' }
+    Start-Camera
     Step 'copiar'
     Step 'antivirus'
     Test-Said 'PREVIO=bien legacy 0\.1\.9' 'as SYSTEM, the installer says that it can'
@@ -230,6 +243,8 @@ try {
     Test-Said 'SALIDA DEL INSTALADOR: 0' 'the exit code is shown'
     Check (@(Select-String -Path "$root\setup.log" -Pattern ' prepared$').Count -eq 1) 'installed once'
     Check (!(Select-String -Path "$root\setup.log" -Pattern 'healthy-without-internet' -Quiet)) 'accepted because the station connected'
+    Test-Said 'el aviso se vio de' 'the step says from when to when the notice was seen'
+    Test-Notice 'prepared' 'done' 'installing'
     Step 'comprobar'
 
     if ($Road -eq 'completa') {
@@ -279,8 +294,16 @@ try {
         Stop-Printer
         Assert-New 'after the visit'
     } else {
+        # One night an antivirus takes the new program away, with nobody there.
+        Stop-Service GourmelyPrint -Force
+        foreach ($i in 1..20) { if (!@(Programs).Count) { break }; Start-Sleep -Milliseconds 500 }
+        Remove-Item $exe -Force
+        Check (!(Test-Path $exe) -and !@(Programs).Count) 'the new program is gone and nothing prints'
+        Step 'manana' 1
+        Test-Said 'pudo ser el antivirus' 'the look of the morning sees it and says what to do'
         Step 'volver'
         Test-Said 'SALIDA DEL REGRESO: 0' 'the exit code of the way back is shown'
+        Test-Notice 'returning' 'returned' 'going back'
         Step 'papel-regreso'
         Test-Papers 1 'after going back'
         Step 'papel-regreso si'
@@ -304,8 +327,11 @@ try {
 } finally {
     $times | ForEach-Object { Say "time  $_" }
     $notProved | ForEach-Object { Say "NOT PROVED HERE  $_" }
+    try { Stop-Camera } catch { Say 'the camera did not stop' }
     try { Stop-Printer } catch { Say 'the printer did not stop' }
     if (!$server.HasExited) { $server.Kill() }
     [IO.File]::WriteAllLines("$keep\times.txt", [string[]](@($times) + @($notProved | ForEach-Object { "NOT PROVED HERE  $_" })))
 }
 Say "The visit passed on Windows, road «$Road»."
+# Otherwise the job ends with the code of the last program that was called.
+exit 0

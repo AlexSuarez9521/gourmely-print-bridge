@@ -26,12 +26,36 @@ test('the scripts of the visit are plain, and say nothing of a shop', () => {
     const text = read(`ops/visit/${name}`);
     assert.doesNotMatch(text, /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-|\bDAYANA\b|SoporteIA|pizza/i, name);
     // Windows PowerShell 5.1 reads a file without a mark in the old encoding.
-    if (name.endsWith('.ps1')) assert.doesNotMatch(text, /[^\x00-\x7f]/, name);
+    if (name.endsWith('.ps1') && !text.startsWith('\ufeff')) assert.doesNotMatch(text, /[^\x00-\x7f]/, name);
   }
   // The command line of Windows ends at 8191 characters.
   for (const name of ['mirar-1', 'mirar-2']) assert.ok(read(`ops/visit/remoto/${name}.ps1`).length * 8 / 3 < 7900, name);
   const bash = spawnSync('bash', ['-n', fileURLToPath(new URL('ops/visit/visita.sh', root))]);
   if (!bash.error) assert.equal(bash.status, 0, String(bash.stderr));
+});
+
+test('the look at the screen is red whenever the notice was not there', { skip: spawnSync('pwsh', ['-v']).error && 'no PowerShell' }, () => {
+  const look = fileURLToPath(new URL('ops/visit/lab-look.ps1', root));
+  const run = (rows, first = '10:00:10', last = '10:00:26') => {
+    const made = spawnSync('pwsh', ['-NoProfile', '-Command', `Set-StrictMode -Version Latest; . '${look}'; Get-NoticeFaults @(${rows.map(row => `'${row}'`).join(',') || "''"}) ([datetime]'${first}') ([datetime]'${last}')`], { encoding: 'utf8' });
+    assert.equal(made.status, 0, made.stderr);
+    return made.stdout.trim();
+  };
+  const at = (from, to, what) => Array.from({ length: to - from }, (_, i) => `10:00:${String(from + i).padStart(2, '0')}.500|${what}`);
+  const good = [...at(0, 6, 'browser'), ...at(6, 27, 'working'), ...at(27, 39, 'ready'), ...at(39, 45, 'browser')];
+  assert.equal(run(good), '');
+  assert.equal(run(good.map(row => row.replace(':10.500|working', ':10.500|notice-of-the-installer'))), '');
+  assert.match(run([]), /before the first change[\s\S]*nobody looked[\s\S]*for 0 seconds/);
+  assert.match(run(good.map(row => row.replace(/working|ready/, 'other'))), /17|16 of/);
+  // What the picture of 31 December showed: the desktop, in the middle of it.
+  assert.match(run([...at(0, 13, 'other'), ...at(13, 27, 'working'), ...at(27, 39, 'ready')]), /before the first change[\s\S]*something else was on the screen/);
+  assert.match(run([...at(6, 27, 'working'), ...at(27, 30, 'ready')]), /for 2 seconds/);
+  assert.match(run([...at(6, 27, 'working'), ...at(27, 30, 'browser'), ...at(30, 41, 'ready')]), /went away before/);
+  const names = spawnSync('pwsh', ['-NoProfile', '-Command', `. '${look}'; function C($h) { [Drawing.Color]::FromArgb([Convert]::ToInt32($h,16)) }; "$(@(Get-LookPlaces).Count)"; foreach ($p in @('2b1b12','e0912f'),@('2b1b12','4f9d69'),@('2b1b12','2b1b12'),@('1f6feb','1f6feb'),@('ffffff','e0912f')) { Get-LookName (@(1..6 | % { C $p[0] }) + (C $p[1])) }`], { encoding: 'utf8' });
+  assert.deepEqual(names.stdout.trim().split(/\r?\n/), ['7', 'working', 'ready', 'notice-of-the-installer', 'browser', 'other']);
+  // The same colours in the notice and in the look.
+  const sign = read('ops/visit/remoto/cartel.ps1');
+  for (const colour of ['2b1b12', 'e0912f', '4f9d69']) { assert.ok(sign.includes(`#${colour}`)); assert.ok(read('ops/visit/lab-look.ps1').includes(colour)); }
 });
 
 test('the stand-in server speaks like the real one and gives one paper back', async () => {
