@@ -95,6 +95,13 @@ public static class TrialHistory {
         return records;
     }
 
+    // The only two ways in which a record may still change: a claimed job ends,
+    // and a pending local print receives its outcome. Never the reverse.
+    static bool Finished(Entry before, Entry after, bool local) {
+        if (local) return before.State == null && before.Fingerprint == after.Fingerprint;
+        return before.State == "claimed" && after.State != "claimed" && after.At >= before.At;
+    }
+
     // Match Rust's last record per ID, 24-hour relay cutoff, and perpetual
     // local intent retention. The order and number of JSONL lines can change.
     static void Verify(byte[] before, byte[] after, bool local) {
@@ -104,7 +111,7 @@ public static class TrialHistory {
         foreach (var pair in Parse(before, local)) {
             if (!local && pair.Value.At < cutoff) continue;
             Entry row;
-            Require(current.TryGetValue(pair.Key, out row) && row.Equals(pair.Value));
+            Require(current.TryGetValue(pair.Key, out row) && (row.Equals(pair.Value) || Finished(pair.Value, row, local)));
         }
     }
 

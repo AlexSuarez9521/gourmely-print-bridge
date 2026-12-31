@@ -82,6 +82,23 @@ foreach ($bad in @("$recent`n", "$boundary`n", $ok.Replace('printed','failed'), 
     [Native]::Relay = $bad
     Reject { Assert-TrialHistory }
 }
+# A ticket that was being printed during the copy finishes a moment later.
+[Native]::Archive = $null; [Native]::Relay = "$extra`n$boundary`n"; [Native]::Local = "$pending`n"
+Silent { Save-TrialHistory }
+foreach ($end in 'printed','failed') {
+    [Native]::Relay = $extra.Replace('claimed',$end).Replace('30000','30002') + "`n$boundary`n"
+    Silent { Assert-TrialHistory }
+}
+[Native]::Relay = $extra.Replace('claimed','printed').Replace('30000','29999') + "`n$boundary`n"
+Reject { Assert-TrialHistory }
+[Native]::Relay = "$extra`n" + $boundary.Replace('failed','claimed') + "`n"
+Reject { Assert-TrialHistory }
+[Native]::Relay = "$extra`n$boundary`n"; [Native]::Local = "$local`n"
+Silent { Assert-TrialHistory }
+[Native]::Local = $local.Replace('ABC','abc') + "`n"
+Reject { Assert-TrialHistory }
+[Native]::Archive = $null; [Native]::Relay = "$claim`n$recent`n$boundary`n$stale`n"; [Native]::Local = "$pending`n$local`n"
+Silent { Save-TrialHistory }
 [Native]::Relay = $ok
 foreach ($bad in @('', $local, "$pending`n", $local.Replace('ABC','abc')+"`n", $local.Replace('9','8')+"`n")) {
     [Native]::Local = $bad

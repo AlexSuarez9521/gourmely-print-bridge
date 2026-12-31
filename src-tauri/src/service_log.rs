@@ -36,9 +36,14 @@ impl Rotating {
             // Windows does not rename a file that is still open.
             self.file = None;
             let old = self.path.with_extension("old.log");
-            match fs::remove_file(&old) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                _ => fs::rename(&self.path, old)?,
+            let moved = match fs::remove_file(&old) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+                _ => fs::rename(&self.path, old),
+            };
+            if moved.is_err() {
+                // Somebody has the old file open. Losing lines is better than
+                // filling the disk of a till.
+                File::create(&self.path)?;
             }
         }
         if self.file.is_none() {
@@ -129,6 +134,21 @@ mod tests {
         names.sort();
         assert_eq!(names, ["engine.log", "engine.old.log"]);
         assert!(fs::read_to_string(&path).unwrap().ends_with("line 49\n"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_old_file_that_cannot_be_deleted_does_not_let_the_log_grow() {
+        let dir = folder();
+        let path = dir.join("engine.log");
+        // A folder with that name cannot be removed as a file.
+        fs::create_dir_all(dir.join("engine.old.log/busy")).unwrap();
+        let mut log = Rotating::new(path.clone(), 100);
+        for n in 0..500 {
+            log.write_all(format!("line {n:03}\n").as_bytes()).unwrap();
+        }
+        assert!(fs::metadata(&path).unwrap().len() <= 100);
+        assert!(fs::read_to_string(&path).unwrap().ends_with("line 499\n"));
         fs::remove_dir_all(dir).unwrap();
     }
 

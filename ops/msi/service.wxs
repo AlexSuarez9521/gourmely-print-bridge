@@ -54,7 +54,9 @@
             <ServiceInstall Id="Register" Name="GourmelyPrint" DisplayName="GourmelyPrint"
                             Type="ownProcess" Start="auto" ErrorControl="normal" Vital="yes"
                             Account="NT SERVICE\GourmelyPrint" Arguments="--service">
-              <ServiceDependency Id="Spooler" />
+              <!-- No dependency on the spooler: `net stop spooler /y` would stop
+                   this service too, and Windows would not start it again. The
+                   engine waits for the spooler by itself. -->
               <!-- Windows repeats the last action for every later failure:
                    three restarts mean that there is no last attempt. -->
               <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart"

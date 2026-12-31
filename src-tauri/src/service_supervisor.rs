@@ -43,13 +43,15 @@ impl Installation {
             Stage::Trust.mark();
             return None;
         };
+        let mut store = Store::open(&path)
+            .inspect_err(|e| Stage::Store.failed(e))
+            .ok()?;
+        if let Err(error) = store.outgrow(env!("CARGO_PKG_VERSION")) {
+            tracing::warn!(%error, "could not forget an older engine on disk");
+        }
         Some(Self {
             baseline_only: AtomicBool::new(false),
-            store: Mutex::new(
-                Store::open(&path)
-                    .inspect_err(|e| Stage::Store.failed(e))
-                    .ok()?,
-            ),
+            store: Mutex::new(store),
             key,
             _root: root,
         })

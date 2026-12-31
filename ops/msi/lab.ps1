@@ -120,7 +120,7 @@ function Healthy($version, [bool]$paired, $prior = 0, $Registration = $version) 
             if ($svc.State -ne 'Running' -or $svc.ProcessId -eq $worker.Id -or $worker.SessionId -ne 0 -or
                 $svc.PathName -ne ('"' + $exe + '" --service') -or $svc.StartName -ne $account -or
                 $svc.StartMode -ne 'Auto' -or $health.configuration_security -or
-                'Spooler' -notin (Get-Service GourmelyPrint).ServicesDependedOn.Name) {
+                (Get-Service GourmelyPrint).ServicesDependedOn) {
                 throw 'Unexpected SCM configuration or ACL warning'
             }
             if ($paired) { Wait-PairedHeartbeat $svc.ProcessId $worker }

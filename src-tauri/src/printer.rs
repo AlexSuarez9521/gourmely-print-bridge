@@ -8,7 +8,7 @@
 //! spooler-side translation, the bytes hit the wire exactly as we
 //! emit them, which is what ESC/POS requires.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 use crate::error::{BridgeError, BridgeResult};
 use printers::common::base::job::PrinterJobOptions;
@@ -48,12 +48,52 @@ pub fn list() -> BridgeResult<Vec<String>> {
     Ok(printers.into_iter().map(|p| p.name).collect())
 }
 
+/// How long a ticket waits for the Windows spooler to come back. Restarting it
+/// is the usual cure for a stuck printer, and the server does not send a failed
+/// ticket again. The browser gives up after eight seconds and asks the cashier
+/// to look at the paper, so a ticket from there must not come out later.
+pub const PATIENCE_SERVER: Duration = Duration::from_secs(90);
+const PATIENCE_BROWSER: Duration = Duration::from_secs(5);
+
+// Nothing has been handed to Windows yet, so waiting cannot duplicate paper.
+fn wait_for_spooler(
+    patience: Duration,
+    mut running: impl FnMut() -> bool,
+    mut pause: impl FnMut(Duration),
+) {
+    const STEP: Duration = Duration::from_millis(500);
+    let mut waited = Duration::ZERO;
+    while !running() && waited < patience {
+        if waited.is_zero() {
+            tracing::warn!("the Windows print spooler is stopped; the ticket waits");
+        }
+        pause(STEP);
+        waited += STEP;
+    }
+}
+
 /// Sends `bytes` to `printer_name` as a RAW print job. Returns the print
 /// job id (or 0 if the underlying API doesn't expose one).
 pub fn print_raw(printer_name: &str, bytes: &[u8]) -> BridgeResult<u32> {
+    print_raw_patient(printer_name, bytes, PATIENCE_BROWSER)
+}
+
+pub fn print_raw_patient(
+    printer_name: &str,
+    bytes: &[u8],
+    patience: Duration,
+) -> BridgeResult<u32> {
     if let Some(dir) = sink_dir() {
         return print_to_sink(&dir, printer_name, bytes);
     }
+    #[cfg(windows)]
+    wait_for_spooler(
+        patience,
+        crate::windows_acl::spooler_running,
+        std::thread::sleep,
+    );
+    #[cfg(not(windows))]
+    let _ = patience;
     let printer = find_printer(printer_name)?;
     #[cfg(all(windows, not(debug_assertions)))]
     crate::service_queues::before_print(&printer.name);
@@ -140,4 +180,62 @@ pub fn test_ticket_bytes() -> Vec<u8> {
     // LF×4 + GS V 0x01  feed + partial cut
     b.extend_from_slice(b"\x0a\x0a\x0a\x0a\x1dV\x01");
     b
+}
+
+#[cfg(test)]
+mod spooler_tests {
+    use super::*;
+
+    #[test]
+    fn a_ticket_waits_for_the_spooler_and_never_for_ever() {
+        let mut checks = 0;
+        let mut waited = Duration::ZERO;
+        wait_for_spooler(
+            PATIENCE_SERVER,
+            || {
+                checks += 1;
+                checks > 20
+            },
+            |step| waited += step,
+        );
+        assert_eq!(waited, Duration::from_secs(10));
+        waited = Duration::ZERO;
+        wait_for_spooler(PATIENCE_BROWSER, || false, |step| waited += step);
+        assert_eq!(waited, PATIENCE_BROWSER);
+        wait_for_spooler(PATIENCE_SERVER, || true, |_| panic!("no wait"));
+        // The page stops listening after eight seconds.
+        assert!(PATIENCE_BROWSER < Duration::from_secs(8));
+    }
+
+    /// Stops the real spooler of a disposable machine for five seconds.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "hosted Windows only with installed M649-Access-Lab"]
+    fn hosted_ticket_survives_a_spooler_restart() {
+        for (name, value) in [
+            ("GOURMELYPRINT_HOSTED_PRINTER_TEST", "1"),
+            ("RUNNER_ENVIRONMENT", "github-hosted"),
+        ] {
+            assert_eq!(std::env::var(name).as_deref(), Ok(value));
+        }
+        let net = |verb: &str| {
+            let done = std::process::Command::new("net")
+                .args([verb, "spooler", "/y"])
+                .status();
+            assert!(done.unwrap().success(), "net {verb} spooler");
+        };
+        net("stop");
+        assert!(!crate::windows_acl::spooler_running());
+        let back = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(5));
+            net("start");
+        });
+        let started = std::time::Instant::now();
+        // An unknown queue reaches the spooler and prints nothing.
+        let error = print_raw_patient("M649-No-Such-Queue", b"x", PATIENCE_SERVER).unwrap_err();
+        assert!(matches!(error, BridgeError::PrinterNotFound(_)));
+        assert!(started.elapsed() >= Duration::from_secs(4));
+        back.join().unwrap();
+        assert!(list().unwrap().iter().any(|name| name == "M649-Access-Lab"));
+    }
 }

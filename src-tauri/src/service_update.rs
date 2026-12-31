@@ -202,6 +202,29 @@ impl Store {
         self.commit(next)
     }
 
+    // A newer MSI brings its own engine. One downloaded earlier must not win
+    // over it, or the installer sees another version and goes back.
+    pub fn outgrow(&mut self, installed: &str) -> io::Result<()> {
+        let keep = |image: &Option<Image>| {
+            image.clone().filter(|image| {
+                matches!((Version::parse(&image.version), Version::parse(installed)),
+                    (Ok(slot), Ok(msi)) if slot > msi)
+            })
+        };
+        let (active, previous) = (keep(&self.state.active), keep(&self.state.previous));
+        if active.is_some() == self.state.active.is_some()
+            && previous.is_some() == self.state.previous.is_some()
+        {
+            return Ok(());
+        }
+        let mut next = self.state.clone();
+        next.active = active;
+        next.previous = previous;
+        // In memory first: a full disk must not bring the old engine back.
+        self.state = next.clone();
+        self.commit(next)
+    }
+
     pub fn fallback(&mut self) -> io::Result<()> {
         let mut next = self.state.clone();
         next.active = next.previous.take();
@@ -260,6 +283,27 @@ pub(crate) fn missed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_newer_installer_wins_over_an_engine_downloaded_before() {
+        let dir = scratch();
+        let mut store = Store::open(&dir).unwrap();
+        for version in ["0.2.1", "0.2.3"] {
+            store.stage(version, "s", b"engine").unwrap();
+            store.accept().unwrap();
+        }
+        store.outgrow("0.2.0").unwrap();
+        assert_eq!(store.state.version(), "0.2.3");
+        store.outgrow("0.2.2").unwrap();
+        assert_eq!(store.state.version(), "0.2.3");
+        assert!(
+            store.state.previous.is_none(),
+            "0.2.1 is older than the MSI"
+        );
+        store.outgrow("0.2.3").unwrap();
+        assert!(Store::open(&dir).unwrap().state.active.is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn scratch() -> PathBuf {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());

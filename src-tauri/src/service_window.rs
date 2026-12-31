@@ -35,6 +35,7 @@ const CLOSE: i32 = IDCANCEL;
 const ANSWER: u32 = WM_APP + 1;
 /// A forgotten window must not keep the image in use for the next installer.
 const FORGOTTEN_MS: u32 = 15 * 60 * 1000;
+const RETRY: usize = 2;
 const NOT_ANSWERING: &str = "El programa de impresión no responde. Espera un minuto y vuelve a intentarlo. Si sigue igual, reinicia el computador.";
 
 struct Controls {
@@ -44,6 +45,7 @@ struct Controls {
     connect: HWND,
     result: HWND,
     station: Option<String>,
+    known: bool,
 }
 
 thread_local! {
@@ -171,8 +173,12 @@ unsafe fn answered(pairing: bool, answer: Option<Reply>) {
     CONTROLS.with_borrow_mut(|c| {
         let Some(c) = c else { return };
         unsafe {
-            busy(c, false);
+            c.known |= answer.is_some();
+            busy(c, !c.known);
             let Some(reply) = answer else {
+                if !c.known {
+                    SetTimer(c.window, RETRY, 3000, None);
+                }
                 // After sending a code its fate is unknown: do not suggest that
                 // the same one can be used again.
                 set_text(
@@ -208,6 +214,10 @@ unsafe extern "system" fn procedure(
         WM_COMMAND if (wparam & 0xffff) as i32 == CLOSE => unsafe {
             DestroyWindow(window);
         },
+        WM_TIMER if wparam == RETRY => {
+            unsafe { KillTimer(window, RETRY) };
+            send(Request::Status {});
+        }
         WM_TIMER => unsafe {
             DestroyWindow(window);
         },
@@ -359,11 +369,19 @@ unsafe fn run() {
             connect: button,
             result,
             station: None,
+            known: false,
         }));
         SetTimer(window, 1, FORGOTTEN_MS, None);
         ShowWindow(window, SW_SHOWNORMAL);
         SetForegroundWindow(window);
         SetFocus(code);
+        // Until the program says which station it has, nobody can be asked
+        // whether to replace it. The first answer enables the button.
+        CONTROLS.with_borrow(|c| {
+            if let Some(c) = c {
+                busy(c, true);
+            }
+        });
         send(Request::Status {});
         let mut message = MSG::default();
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {

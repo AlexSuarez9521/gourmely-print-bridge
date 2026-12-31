@@ -1283,7 +1283,8 @@ async fn deliver(
                     .map_err(|_| "synthetic receiver closed".to_string())?;
                 continue;
             }
-            printer::print_raw(&name, &bytes).map_err(|e| e.to_string())?;
+            printer::print_raw_patient(&name, &bytes, printer::PATIENCE_SERVER)
+                .map_err(|e| e.to_string())?;
         }
         Ok::<(), String>(())
     })

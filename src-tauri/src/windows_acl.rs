@@ -321,6 +321,33 @@ fn apply_private_dacl(
     result
 }
 
+/// The service does not depend on the spooler in Windows: that dependency
+/// stopped it together with the spooler and nobody started it again. Unknown
+/// counts as running, so the print itself decides.
+pub(crate) fn spooler_running() -> bool {
+    use windows_sys::Win32::System::Services::*;
+    // SAFETY: local SCM, static name, initialized output, one close per handle.
+    unsafe {
+        let manager = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT);
+        if manager.is_null() {
+            return true;
+        }
+        let service = OpenServiceW(
+            manager,
+            windows_sys::core::w!("Spooler"),
+            SERVICE_QUERY_STATUS,
+        );
+        CloseServiceHandle(manager);
+        if service.is_null() {
+            return true;
+        }
+        let mut status = SERVICE_STATUS::default();
+        let known = QueryServiceStatus(service, &mut status) != 0;
+        CloseServiceHandle(service);
+        !known || status.dwCurrentState == SERVICE_RUNNING
+    }
+}
+
 const SENSITIVE_FILES: [&str; 8] = [
     "config.json",
     "config.json.tmp",
