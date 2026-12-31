@@ -279,7 +279,7 @@ impl RelayStatus {
                 None => "Conectado a GourmelyHub.".to_string(),
             },
             RelayState::Unpaired => {
-                "Esta caja no está vinculada a ninguna estación (Ajustes → Estación).".to_string()
+                "Esta caja no está vinculada a ninguna estación (menú Inicio → Conectar GourmelyPrint).".to_string()
             }
             RelayState::Connecting => self
                 .last_error
@@ -597,7 +597,7 @@ async fn supervise(handle: RelayHandle, ledger_path: PathBuf, printers: PrinterB
             Err(reason) => {
                 handle.fail(
                     RelayState::EndpointInsecure,
-                    format!("Dirección del servidor insegura: {reason} Corrígela en Ajustes y vuelve a vincular la estación."),
+                    format!("Dirección del servidor insegura: {reason} Comunícate con soporte para vincular de nuevo la estación."),
                 );
                 let _ = pairing.changed().await;
                 attempt = 0;

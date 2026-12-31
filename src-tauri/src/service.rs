@@ -109,7 +109,12 @@ unsafe extern "system" fn service_main(_: u32, _: *mut *mut u16) {
             .unwrap_or(ERROR_GEN_FAILURE),
         Err(_) => ERROR_GEN_FAILURE,
     };
-    CLEAN_EXIT.store(code == 0, Ordering::Release);
+    if code != 0 {
+        // Windows only restarts a service that disappears. One that reports
+        // STOPPED, even with an error, stays down until somebody notices.
+        std::process::exit(code as i32);
+    }
+    CLEAN_EXIT.store(true, Ordering::Release);
     let _ = report(SERVICE_STOPPED, code);
 }
 
@@ -147,7 +152,7 @@ fn start() -> io::Result<tokio::runtime::Runtime> {
     let relay = relay::spawn_on(runtime.handle(), settings.clone());
     // Do not start a local print listener or report RUNNING until this
     // process owns the same durable lock as the previous desktop release.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(25);
     while !relay.ledger_ready() {
         match relay.status().state {
             RelayState::Standby => {
@@ -160,6 +165,10 @@ fn start() -> io::Result<tokio::runtime::Runtime> {
             _ => thread::sleep(Duration::from_millis(25)),
         }
     }
+    runtime.spawn(crate::service_connect::listen(
+        settings.clone(),
+        relay.clone(),
+    ));
     runtime.spawn(crate::serve_wss(settings, relay, true));
     Ok(runtime)
 }

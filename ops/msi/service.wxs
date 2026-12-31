@@ -46,6 +46,8 @@
             <File Id="BridgeExe" Name="print-bridge.exe" Source="$(var.Exe)" KeyPath="yes">
               <Shortcut Id="Viewer" Directory="ProgramMenuFolder" Name="GourmelyPrint Bridge"
                         WorkingDirectory="BridgeFolder" Arguments="--status" Advertise="yes" />
+              <Shortcut Id="Connect" Directory="ProgramMenuFolder" Name="Conectar GourmelyPrint"
+                        WorkingDirectory="BridgeFolder" Arguments="--connect" Advertise="yes" />
             </File>
             <RegistryValue Root="HKLM" Key="SOFTWARE\GourmelyPrint\Installer"
                            Name="ServiceProduct" Type="string" Value="[ProductCode]" />
@@ -53,10 +55,8 @@
                             Type="ownProcess" Start="auto" ErrorControl="normal" Vital="yes"
                             Account="NT SERVICE\GourmelyPrint" Arguments="--service">
               <ServiceDependency Id="Spooler" />
-              <!-- Windows repeats the last action for every later failure. It must
-                   also act when the service itself reports that it failed. -->
-              <ServiceConfig Id="AlwaysBack" OnInstall="yes" OnReinstall="yes"
-                             FailureActionsWhen="failedToStopOrReturnedError" />
+              <!-- Windows repeats the last action for every later failure:
+                   three restarts mean that there is no last attempt. -->
               <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart"
                                   ThirdFailureActionType="restart" RestartServiceDelayInSeconds="5" ResetPeriodInDays="1" />
             </ServiceInstall>

@@ -179,6 +179,19 @@ if ($parent.HasExited -or (Service).ProcessId -ne $parent.Id) { throw 'Worker lo
 $parent.Kill()
 if (!$parent.WaitForExit(10000) -or !$replacement.WaitForExit(10000)) { throw 'Orphan after supervisor loss' }
 Healthy '0.2.0' $false $replacement.Id | Out-Null
+# Three crashes in a day used to leave a shop without printing until a restart.
+$failure = (& sc.exe qfailure GourmelyPrint) -join "`n"
+if (@([regex]::Matches($failure, 'RESTART')).Count -ne 3) {
+    throw 'Windows would not always restart the service'
+}
+foreach ($crash in 2..5) {
+    $dead = Get-Process -Id (Service).ProcessId -ErrorAction Stop
+    $engine = Get-TrialOwner
+    $dead.Kill()
+    if (!$dead.WaitForExit(10000)) { throw 'Supervisor did not stop' }
+    Healthy '0.2.0' $false $engine | Out-Null
+}
+Write-Host 'Five supervisor losses in a row: Windows restarted the service every time.'
 if ((Service).ProcessId -eq $parent.Id) { throw 'SCM did not replace the supervisor' }
 Write-Host 'Engine recovered in place; supervisor loss reaped its child and SCM recovered.'
 Invoke-UpgradeProbe $false

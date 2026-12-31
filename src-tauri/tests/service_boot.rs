@@ -35,6 +35,16 @@ fn only_an_explicit_request_opens_the_status_window() {
         Ok(Mode::Startup)
     );
     assert_eq!(dispatch(&[status], Ok(false), false), Ok(Mode::Desktop));
+    let connect = OsString::from("--connect");
+    assert_eq!(
+        dispatch(std::slice::from_ref(&connect), Ok(false), true),
+        Ok(Mode::Connect)
+    );
+    // A code in the command line would stay in the process list. Refuse it.
+    assert_eq!(
+        dispatch(&[connect, "FJTX-35AH".into()], Ok(false), true),
+        Ok(Mode::Startup)
+    );
 }
 
 #[test]

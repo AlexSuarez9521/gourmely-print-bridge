@@ -19,6 +19,7 @@ pub enum Mode {
     Desktop,
     Startup,
     Viewer,
+    Connect,
     Service,
     Engine,
 }
@@ -47,11 +48,11 @@ pub fn dispatch(
     }
     Ok(if windows_release {
         // 0.1.9 leaves a logon entry without arguments. Only the Start menu
-        // shortcut asks for a window.
-        if args.len() == 1 && args[0] == "--status" {
-            Mode::Viewer
-        } else {
-            Mode::Startup
+        // shortcuts ask for a window.
+        match args {
+            [only] if only == "--status" => Mode::Viewer,
+            [only] if only == "--connect" => Mode::Connect,
+            _ => Mode::Startup,
         }
     } else {
         Mode::Desktop

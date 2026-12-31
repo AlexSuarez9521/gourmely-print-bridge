@@ -42,7 +42,7 @@ test('only the session-zero supervisor runs the update loop and gates the worker
   const lookup = acl.split('fn station_for_update()')[1].split(/\r?\n}/)[0];
   assert.match(lookup, /machine_dir\(\)[^]*managed_user_sid[^]*read_for_service/);
   assert.doesNotMatch(lookup, /load_for_service|protect_data_dir|verify_service_dir/);
-  assert.match(engine, /require_service_user\(\)\?;[^]*hold_at_boot\(\);[^]*start\(\)\?;[^]*serve_control\(/);
+  assert.match(engine, /require_service_user\(\)\?;[^]*hold_at_boot\(\);[^]*start\(\)\s+\.inspect_err\([^;]*\)\?;[^]*serve_control\(/);
   assert.match(engine, /#\[cfg\(feature = "service-lab"\)\]\s+if option_env!\("GOURMELY_LAB_FAIL"\)/);
 });
 

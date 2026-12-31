@@ -160,6 +160,7 @@ test('upgrade proof rejects unrelated MSI failures, early aborts and changed own
 test('the logon entry stays silent; only the Start menu asks for the status window', () => {
   const wxs = readContract('ops/msi/service.wxs');
   assert.match(wxs, /<Shortcut Id="Viewer"[^>]*Arguments="--status"[^>]*Advertise="yes"/);
+  assert.match(wxs, /<Shortcut Id="Connect"[^>]*Name="Conectar GourmelyPrint"[^>]*Arguments="--connect"/);
   const main = readContract('src-tauri/src/main.rs');
   assert.match(main, /Mode::Startup => \{\s+print_bridge_lib::service_viewer::startup\(\)/);
   const viewer = readContract('src-tauri/src/service_viewer.rs');
@@ -198,4 +199,22 @@ test('the disposable interlock must still run when a caller supplies a false ser
   const harness = readContract('ops/msi/lab.ps1');
   assert.match(harness, /if \(\$BusyOnly -and \$Busy\)[\s\S]{0,90}SERVICEPRODUCT=\{[a-f0-9-]{36}\}/i);
   assert.match(readContract('ops/msi/guard.ps1'), /SetSERVICEPRODUCT[\s\S]+AppSearch/);
+});
+
+test('Windows starts the service again after every failure, also one that the service reports', () => {
+  const wxs = readContract('ops/msi/service.wxs');
+  // Windows repeats the last action, so three restarts mean no last attempt.
+  assert.match(wxs, /FirstFailureActionType="restart" SecondFailureActionType="restart"\s+ThirdFailureActionType="restart"/);
+  // A service that reports STOPPED with an error is not restarted by Windows.
+  assert.match(readContract('src-tauri/src/service.rs'), /if code != 0 \{[^}]*std::process::exit\(code as i32\);\s+\}[^]*report\(SERVICE_STOPPED, code\)/);
+  assert.match(readContract('ops/msi/lab.ps1'), /sc\.exe qfailure GourmelyPrint[^]*foreach \(\$crash in 2\.\.5\)/);
+});
+
+test('the pairing code never travels in a command line, and only an administrator reaches the service', () => {
+  const connect = readContract('src-tauri/src/service_connect.rs').split('#[cfg(test)]')[0];
+  assert.match(connect, /O:\{service\}D:P\(A;;GA;;;SY\)\(A;;GA;;;BA\)\(A;;GA;;;\{service\}\)/);
+  assert.match(connect, /first_pipe_instance\(true\)[\s\S]+reject_remote_clients\(true\)/);
+  assert.match(connect, /if owner\(&pipe\)\? != service_sid\(\)\?/);
+  for (const line of connect.match(/tracing::\w+!\([^;]*;/g)) assert.doesNotMatch(line, /code|token|reply|request\b.*%/);
+  assert.match(readContract('src-tauri/src/service_window.rs'), /w!\("runas"\),\s+program\.as_ptr\(\),\s+w!\("--connect"\)/);
 });

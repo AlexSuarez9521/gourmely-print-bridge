@@ -140,7 +140,7 @@ fn account_sid(account: &str) -> io::Result<String> {
     sid_text(sid.as_mut_ptr().cast())
 }
 
-fn is_elevated() -> io::Result<bool> {
+pub(crate) fn is_elevated() -> io::Result<bool> {
     let mut token = std::ptr::null_mut();
     // SAFETY: GetCurrentProcess is a process pseudo-handle; close only the
     // real token handle returned by OpenProcessToken.

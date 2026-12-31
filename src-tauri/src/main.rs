@@ -43,6 +43,11 @@ fn main() {
             print_bridge_lib::service_viewer::show();
             Ok(())
         }
+        #[cfg(all(windows, not(debug_assertions)))]
+        Mode::Connect => {
+            print_bridge_lib::service_window::show();
+            Ok(())
+        }
         #[cfg(not(all(windows, not(debug_assertions))))]
         Mode::Desktop => {
             print_bridge_lib::run();

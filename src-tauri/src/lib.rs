@@ -34,6 +34,9 @@ pub mod server;
 pub mod service;
 #[cfg(any(test, all(windows, not(debug_assertions))))]
 #[cfg_attr(test, allow(dead_code))]
+mod service_connect;
+#[cfg(any(test, all(windows, not(debug_assertions))))]
+#[cfg_attr(test, allow(dead_code))]
 mod service_log;
 pub mod service_mode;
 #[cfg(any(test, all(windows, not(debug_assertions))))]
@@ -53,6 +56,8 @@ mod service_update;
 pub mod service_viewer;
 #[cfg(any(test, all(windows, not(debug_assertions))))]
 mod service_watch;
+#[cfg(all(windows, not(debug_assertions)))]
+pub mod service_window;
 pub mod tls_material;
 pub mod tray;
 pub mod update_feed;

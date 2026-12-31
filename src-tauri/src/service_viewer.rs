@@ -71,7 +71,7 @@ pub fn startup() {
 
 pub fn show() {
     let text = match state() {
-        Some(SERVICE_RUNNING) => w!("El servicio de impresión está activo. Esta ventana no comprueba la conexión con las impresoras."),
+        Some(SERVICE_RUNNING) => w!("El programa de impresión está funcionando. No hace falta abrir nada.\n\nPara conectar este computador a una estación, o cambiarla, abre «Conectar GourmelyPrint» en el menú Inicio."),
         Some(SERVICE_START_PENDING) => w!("El servicio de impresión está iniciando. Vuelve a consultar en unos segundos."),
         Some(SERVICE_STOP_PENDING) => w!("El servicio de impresión se está deteniendo."),
         Some(SERVICE_STOPPED) => w!("El servicio de impresión está detenido. Comunícate con soporte."),

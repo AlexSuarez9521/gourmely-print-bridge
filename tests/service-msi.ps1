@@ -56,7 +56,7 @@ Check ($component.RegistryValue.Name -ceq $owner.RegistrySearch.Name -and $compo
 $service = $component.ServiceInstall
 Check ($service.Type -eq 'ownProcess' -and $service.Start -eq 'auto' -and
     $service.Account -ceq 'NT SERVICE\GourmelyPrint' -and $service.Arguments -ceq '--service' -and
-    $service.ServiceDependency.Id -eq 'Spooler' -and $service.ServiceConfig.FirstFailureActionType -eq 'restart')
+    $service.ServiceDependency.Id -eq 'Spooler' -and ($service.ChildNodes | Where-Object Name -ceq 'util:ServiceConfig').FirstFailureActionType -eq 'restart')
 Check ($component.ServiceControl.Remove -eq 'uninstall' -and $component.ServiceControl.Wait -eq 'yes')
 Check ($product.CloseApplication.CloseMessage -eq 'no' -and !$product.CloseApplication.HasAttribute('TerminateProcess'))
 $sequence = $product.InstallExecuteSequence.Custom
