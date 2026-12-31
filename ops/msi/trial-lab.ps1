@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 if ($PSVersionTable.PSEdition -ne 'Desktop' -or $env:GITHUB_ACTIONS -cne 'true' -or
     $env:GITHUB_REPOSITORY -cne 'AlexSuarez9521/gourmely-print-bridge' -or
-    $env:GITHUB_REF -cnotin @('refs/heads/lab/m649-combined', 'refs/heads/main') -or $env:GITHUB_EVENT_NAME -cne 'push' -or
+    $env:GITHUB_REF -cnotin @('refs/heads/lab/m649-combined', 'refs/heads/lab/m649-scripts', 'refs/heads/main') -or $env:GITHUB_EVENT_NAME -cne 'push' -or
     $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:LAB_ENVIRONMENT -cne 'github-hosted' -or
     $env:RUNNER_OS -cne 'Windows') { throw 'Disposable hosted Windows runner required' }
 

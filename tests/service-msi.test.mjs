@@ -238,3 +238,17 @@ test('the pairing code never travels in a command line, and only an administrato
   for (const line of connect.match(/tracing::\w+!\([^;]*;/g)) assert.doesNotMatch(line, /code|token|reply|request\b.*%/);
   assert.match(readContract('src-tauri/src/service_window.rs'), /w!\("runas"\),\s+program\.as_ptr\(\),\s+w!\("--connect"\)/);
 });
+
+test('when only the scripts changed, the approved package goes through everything and nothing is built for a shop', () => {
+  const caller = readContract('.github/workflows/scripts-lab.yml');
+  assert.match(caller, /branches: \[lab\/m649-scripts\]/);
+  assert.match(caller, /uses: \.\/\.github\/workflows\/service-msi\.yml\n    with:\n      approved: true/);
+  assert.doesNotMatch(caller, /secrets|: write|cargo/i);
+  const packages = readContract('.github/workflows/service-msi.yml').split('\n  packages:\n')[1].split('\n  msi:\n')[0];
+  // Built or taken, never both, and what is taken is compared first.
+  assert.match(packages, /name: Build stock 0\.1\.9 and the service package\n        if: \${{ !inputs\.approved }}/);
+  assert.match(packages, /name: Put the scripts of this commit around the approved package\n        if: \${{ inputs\.approved }}/);
+  assert.match(packages, /DD004EBDE30E04AB02E5BFD70E6614748644FFFB4591EA0D26D0CBD0AE5B0B3B[\s\S]+throw "Not the approved[\s\S]+pack\.mjs/);
+  // What is signed for the shops still comes from the branch that builds.
+  assert.match(readContract('ops/feed/provenance.mjs'), /head_branch === 'lab\/m649-combined'/);
+});

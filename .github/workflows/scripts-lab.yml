@@ -1,0 +1,40 @@
+# The whole rehearsal of the installer when only its scripts changed: every road,
+# the power cuts and the clean installation, over the package that was already
+# approved. Nothing is compiled for a shop.
+name: Installer scripts rehearsal
+on:
+  push:
+    branches: [lab/m649-scripts]
+
+permissions:
+  contents: read
+
+jobs:
+  approved:
+    if: github.repository == 'AlexSuarez9521/gourmely-print-bridge'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # Only to download what the approved run left.
+      actions: read
+    steps:
+      # Run 52928447506, commit 5641c6f. service-msi.yml compares the hashes.
+      - uses: actions/download-artifact@v5
+        with:
+          name: lab-packages
+          path: approved
+          run-id: 52928447506
+          github-token: ${{ github.token }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: approved-packages
+          retention-days: 30
+          if-no-files-found: error
+          path: approved
+
+  rehearsal:
+    needs: approved
+    uses: ./.github/workflows/service-msi.yml
+    with:
+      approved: true

@@ -62,7 +62,7 @@ test('the hosted rehearsal uses the same kit and verifies virtual output and an 
   assert.ok(launch > lab.indexOf("Healthy '0.1.9' $true") && launch < lab.indexOf('$after = (Get-FileHash'));
   const guard = lab.indexOf('Assert-LabRunner');
   assert.ok(guard > 0 && guard < lab.indexOf('Set-ExecutionPolicy'));
-  assert.match(lab, /\$env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or \$env:GITHUB_REF -cnotin @\('refs\/heads\/lab\/m649-combined', 'refs\/heads\/main'\)/);
+  assert.match(lab, /\$env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or \$env:GITHUB_REF -cnotin @\('refs\/heads\/lab\/m649-combined', 'refs\/heads\/lab\/m649-scripts', 'refs\/heads\/main'\)/);
   assert.match(lab, /\$env:PSExecutionPolicyPreference = \$null[\s\S]+-NoProfile -NonInteractive @args[\s\S]+finally \{\s+\$env:PSExecutionPolicyPreference = \$inherited/);
   for (const scope of ['Process', 'MachinePolicy', 'UserPolicy', 'CurrentUser']) {
     assert.ok(lab.includes(`(Get-ExecutionPolicy -Scope ${scope}) -ne ''Undefined''`));

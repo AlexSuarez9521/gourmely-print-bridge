@@ -4,6 +4,11 @@ on:
     branches: [lab/m649-combined]
   # «Update the shops» runs the same rehearsal for a new certificate.
   workflow_call:
+    inputs:
+      approved:
+        description: Do not build. The caller left the approved package in the artifact approved-packages.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -64,11 +69,13 @@ jobs:
           package-manager-cache: false
       - uses: dtolnay/rust-toolchain@stable
       # A test fixture of a fixed commit. It never leaves the rehearsal.
-      - uses: actions/cache@v4
+      - if: ${{ !inputs.approved }}
+        uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/fixture
           key: legacy-msi-75b4cb1270b13888224152e144671a5d64987a14-1
       - name: Build stock 0.1.9 and the service package
+        if: ${{ !inputs.approved }}
         shell: pwsh
         env:
           LAB_ENVIRONMENT: ${{ runner.environment }}
@@ -102,6 +109,25 @@ jobs:
           $p = Start-Process msiexec.exe -ArgumentList "/a `"$((Resolve-Path "$out/service.msi").Path)`" /qn TARGETDIR=`"$inside`"" -PassThru -Wait
           $image = @(Get-ChildItem $inside -Recurse -Filter print-bridge.exe)
           if ($p.ExitCode -or $image.Count -ne 1 -or (Get-FileHash $image[0]).Hash -ne (Get-FileHash "$out/print-bridge.exe").Hash) { throw 'Another engine' }
+      # The build does not repeat byte by byte. When only the scripts changed, the
+      # same package goes through everything again, and nothing is compiled.
+      - if: ${{ inputs.approved }}
+        uses: actions/download-artifact@v5
+        with:
+          name: approved-packages
+          path: approved
+      - name: Put the scripts of this commit around the approved package
+        if: ${{ inputs.approved }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          foreach ($pair in @('service.msi', 'DD004EBDE30E04AB02E5BFD70E6614748644FFFB4591EA0D26D0CBD0AE5B0B3B'), @('print-bridge.exe', 'FCEFDF95EC932FB805B4F4EDDF969CDB5227177246299C60C298E04B68423F17'), @('legacy.msi', 'DFADF0D17B00EA1D4FC48D23E173329DB59E87EF45C656DA5D4F46B4740870D9')) {
+            if ((Get-FileHash "approved/$($pair[0])").Hash -ne $pair[1]) { throw "Not the approved $($pair[0])" }
+          }
+          Copy-Item approved "$env:RUNNER_TEMP/packages" -Recurse
+          Set-Location candidate
+          node ops/setup/pack.mjs "$env:RUNNER_TEMP/packages/service.msi" "$env:RUNNER_TEMP/GourmelyPrint"
       - uses: actions/upload-artifact@v7
         with:
           name: lab-packages

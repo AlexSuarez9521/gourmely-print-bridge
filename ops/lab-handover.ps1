@@ -3,7 +3,7 @@ function Assert-LabRunner($Runner, [bool]$Windows) {
     if (!$Windows -or $PSVersionTable.PSVersion.Major -lt 7 -or
         $Runner['GITHUB_ACTIONS'] -cne 'true' -or $Runner['LAB_ENVIRONMENT'] -cne 'github-hosted' -or
         $Runner['GITHUB_REPOSITORY'] -cne 'AlexSuarez9521/gourmely-print-bridge' -or
-        $Runner['GITHUB_REF'] -cnotin @('refs/heads/feat/m649-service-020', 'refs/heads/lab/m649-combined', 'refs/heads/main') -or
+        $Runner['GITHUB_REF'] -cnotin @('refs/heads/feat/m649-service-020', 'refs/heads/lab/m649-combined', 'refs/heads/lab/m649-scripts', 'refs/heads/main') -or
         $Runner['GITHUB_EVENT_NAME'] -cne 'push' -or $Runner['RUNNER_OS'] -cne 'Windows') {
         throw 'Disposable hosted Windows runner required'
     }

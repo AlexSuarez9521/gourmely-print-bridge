@@ -278,7 +278,7 @@ Transaction legacy
 Assert-Version '0.1.9'
 if ((Get-FileHash $exe).Hash -cne $oldHash) { throw 'Legacy image changed before trial' }
 # Only this disposable Windows VM rehearses a restrictive client policy.
-if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REF -cnotin @('refs/heads/lab/m649-combined', 'refs/heads/main')) {
+if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REF -cnotin @('refs/heads/lab/m649-combined', 'refs/heads/lab/m649-scripts', 'refs/heads/main')) {
     throw 'Disposable trial runner required'
 }
 function Invoke-LabWindowsShell {
