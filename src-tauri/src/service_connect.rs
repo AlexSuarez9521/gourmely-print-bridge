@@ -181,7 +181,7 @@ mod native {
         }
     }
 
-    fn create(service: &str) -> io::Result<NamedPipeServer> {
+    fn create(name: &str, service: &str, first: bool) -> io::Result<NamedPipeServer> {
         // A normal session, even of an administrator without elevation, holds
         // that group as deny-only and is refused by Windows.
         let sddl = format!("O:{service}D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;{service})");
@@ -205,11 +205,11 @@ mod native {
                 bInheritHandle: 0,
             };
             let pipe = ServerOptions::new()
-                .first_pipe_instance(true)
+                .first_pipe_instance(first)
                 .reject_remote_clients(true)
-                .max_instances(1)
+                .max_instances(4)
                 .create_with_security_attributes_raw(
-                    PIPE,
+                    name,
                     std::ptr::from_mut(&mut attributes).cast::<c_void>(),
                 );
             LocalFree(descriptor);
@@ -221,41 +221,61 @@ mod native {
     pub(crate) async fn listen(settings: SettingsStore, relay: RelayHandle) {
         let station = Live { settings, relay };
         loop {
-            match service_sid().and_then(|sid| create(&sid)) {
-                Ok(mut pipe) => loop {
-                    if let Err(error) = pipe.connect().await {
-                        tracing::warn!(%error, "the connection window cannot be served");
-                        break;
-                    }
-                    match serve_one(&mut pipe, &station, Duration::from_secs(15)).await {
-                        // Disconnecting discards what the window has not read yet.
-                        Ok(()) => {
-                            let mut rest = [0u8; 1];
-                            let _ =
-                                tokio::time::timeout(Duration::from_secs(5), pipe.read(&mut rest))
-                                    .await;
-                        }
-                        Err(error) => tracing::warn!(kind = ?error.kind(), "request refused"),
-                    }
-                    if pipe.disconnect().is_err() {
-                        break;
-                    }
-                },
-                Err(error) => tracing::warn!(%error, "the connection window is not available"),
+            let served = match service_sid() {
+                Ok(sid) => serve(PIPE, &sid, &station, Duration::from_secs(15)).await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = served {
+                tracing::warn!(%error, "the connection window is not available; trying again");
             }
-            tokio::time::sleep(Duration::from_secs(30)).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    }
+
+    /// A new pipe for every caller. One that was used keeps, inside the async
+    /// library, the end of the previous conversation and hands it to the next
+    /// caller as if that one had left: only the first caller was ever answered,
+    /// and the installer took a healthy program for a dead one (31 Dec 2026).
+    async fn serve(
+        name: &str,
+        owner: &str,
+        station: &impl Station,
+        patience: Duration,
+    ) -> io::Result<()> {
+        let mut waiting = create(name, owner, true)?;
+        loop {
+            waiting.connect().await?;
+            // The next one exists before this caller is answered, so the name
+            // is never free for another program.
+            let next = create(name, owner, false);
+            let mut pipe = waiting;
+            match serve_one(&mut pipe, station, patience).await {
+                // Closing discards what the window has not read yet.
+                Ok(()) => {
+                    let mut rest = [0u8; 1];
+                    let _ =
+                        tokio::time::timeout(Duration::from_secs(5), pipe.read(&mut rest)).await;
+                }
+                Err(error) => tracing::warn!(kind = ?error.kind(), "request refused"),
+            }
+            drop(pipe);
+            waiting = next?;
         }
     }
 
     /// Called by the elevated window. Blocking, on its own thread.
     pub(crate) fn ask(request: &Request) -> io::Result<Reply> {
+        ask_on(PIPE, &service_sid()?, request)
+    }
+
+    fn ask_on(name: &str, expected: &str, request: &Request) -> io::Result<Reply> {
         let mut tries = 0;
         let mut pipe = loop {
             match std::fs::OpenOptions::new()
                 .read(true)
                 .write(true)
                 .security_qos_flags(SECURITY_IDENTIFICATION)
-                .open(PIPE)
+                .open(name)
             {
                 Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) && tries < 25 => {
                     tries += 1;
@@ -266,7 +286,7 @@ mod native {
         };
         // Only the service account can own this pipe. Another program that took
         // the name first must not receive the code.
-        if owner(&pipe)? != service_sid()? {
+        if owner(&pipe)? != expected {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let mut line = serde_json::to_vec(request)?;
@@ -302,6 +322,79 @@ mod native {
             LocalFree(descriptor);
             text
         }
+    }
+
+    /// With the real pipes of Windows. The fault that this pins only exists
+    /// there: every caller after the first one was cut off.
+    #[cfg(test)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn every_caller_is_answered_and_not_only_the_first() {
+        #[derive(Clone)]
+        struct Till(SettingsStore);
+        impl Station for Till {
+            fn settings(&self) -> &SettingsStore {
+                &self.0
+            }
+            fn connected(&self) -> bool {
+                false
+            }
+            fn reconnect(&self) {}
+            async fn printers(&self) -> Vec<String> {
+                vec!["CAJA".into()]
+            }
+        }
+        let who = std::process::Command::new("whoami")
+            .args(["/user", "/fo", "csv", "/nh"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&who.stdout).into_owned();
+        let sid = text
+            .trim()
+            .rsplit(',')
+            .next()
+            .unwrap()
+            .trim_matches('"')
+            .to_owned();
+        let name = format!(r"\\.\pipe\GourmelyPrint.Test.{}", uuid::Uuid::new_v4());
+        let server = {
+            let (name, sid) = (name.clone(), sid.clone());
+            tokio::spawn(async move {
+                let till = Till(SettingsStore::in_memory(Default::default()));
+                serve(&name, &sid, &till, Duration::from_secs(1)).await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(create(&name, &sid, true).is_err(), "the name is taken");
+        let call = |request| {
+            let (name, sid) = (name.clone(), sid.clone());
+            tokio::task::spawn_blocking(move || ask_on(&name, &sid, &request))
+        };
+        for turn in 1..=6 {
+            let reply = call(Request::Status {}).await.unwrap();
+            assert!(
+                reply.is_ok_and(|r| r.ok && r.printers == 1),
+                "caller {turn}"
+            );
+        }
+        // Somebody who opens it and leaves without a word costs nobody a turn.
+        for _ in 0..3 {
+            drop(
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&name),
+            );
+            assert!(call(Request::Status {}).await.unwrap().is_ok());
+        }
+        // The installer and the window at the same time.
+        let both = tokio::join!(call(Request::Status {}), call(Request::Status {}));
+        assert!(both.0.unwrap().is_ok() && both.1.unwrap().is_ok());
+        let short = Request::Pair {
+            code: "FJTX".into(),
+        };
+        assert!(!call(short).await.unwrap().unwrap().ok);
+        assert!(!server.is_finished());
+        server.abort();
     }
 }
 
