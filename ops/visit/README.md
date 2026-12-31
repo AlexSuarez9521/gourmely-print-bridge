@@ -1,0 +1,23 @@
+# The visit to a shop
+
+`visita.sh <step>` installs the approved package from this side of a remote
+session, one step at a time. Each step prints what to tell the owner, what it
+saw, and whether to go on. Asking for a step again never repeats it there.
+
+- The folder of a visit adds what is not in this repository: `tienda.env`
+  (computer, person, folder, program of today), `kit/`, `kit.sha256`,
+  `servidor.sql` and `servidor-manana.sql`.
+- `remoto/visita.ps1` runs on the computer of the shop, in PowerShell 5.1. Long
+  work runs in a one-time task of SYSTEM, away from the connection.
+
+`.github/workflows/visit-lab.yml` rehearses these very files on Windows when
+`lab/m649-visit` is pushed. It downloads the package of the approved run,
+compares it with `candidate.sha256` and builds nothing. Do not push the same
+commit to `lab/m649-combined`: that one builds another package.
+
+| In the lab | In a shop |
+|---|---|
+| SSH to the same machine, as another administrator, without a desktop | SSH over the private network |
+| `lab-server.mjs`, a server that the station really joins | GourmelyHub |
+| A paused queue; `lab-printer.ps1` takes the jobs out | Paper |
+| Desktop, service, spooler and SSH stopped and started | The computer switched off and on |

@@ -1,0 +1,55 @@
+# The visit to a shop, rehearsed on Windows with the package that was already
+# approved. It builds nothing, publishes nothing and signs nothing.
+name: Visit rehearsal
+on:
+  push:
+    branches: [lab/m649-visit]
+
+permissions:
+  contents: read
+  # Only to download what the approved run left.
+  actions: read
+
+jobs:
+  visit:
+    if: github.repository == 'AlexSuarez9521/gourmely-print-bridge'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        road: [completa, volver]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      # Run 52928447506, commit 5641c6f. The script compares every hash.
+      - uses: actions/download-artifact@v5
+        with:
+          name: definitive-candidate
+          path: candidate
+          run-id: 52928447506
+          github-token: ${{ github.token }}
+      # The 0.1.9 of the same run. GitHub deletes it on 2 January 2027.
+      - uses: actions/download-artifact@v5
+        with:
+          name: lab-packages
+          path: input
+          run-id: 52928447506
+          github-token: ${{ github.token }}
+      - name: The same steps as in the shop, over a remote session
+        shell: pwsh
+        env:
+          LAB_ENVIRONMENT: ${{ runner.environment }}
+        run: ./ops/visit/lab.ps1 -Candidate (Resolve-Path candidate).Path -Legacy (Resolve-Path input/legacy.msi).Path -Road '${{ matrix.road }}'
+      - name: Keep what each step said, the papers and the picture of the notice
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: visit-${{ matrix.road }}
+          retention-days: 14
+          path: ${{ runner.temp }}/evidence

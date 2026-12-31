@@ -8,3 +8,7 @@
 
 # The hosted and operator copies must have identical SHA-256 digests.
 ops/trial/*.ps1 text eol=lf
+
+# The lab and the visit must run the same bytes.
+ops/visit/*.sha256 text eol=lf
+ops/visit/remoto/*.ps1 text eol=lf
