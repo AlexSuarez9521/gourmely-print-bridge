@@ -12,7 +12,7 @@ Add-Type ConvertFrom-Json ConvertTo-Json Copy-Item Export-ScheduledTask ForEach-
 Get-FileHash Get-Item Get-ItemProperty Get-NetTCPConnection Get-Printer Get-Process Get-PSDrive Get-ScheduledTask Get-Variable
 Invoke-CimMethod Join-Path New-Item New-Object New-ScheduledTaskAction New-ScheduledTaskPrincipal New-ScheduledTaskSettingsSet
 New-ScheduledTaskTrigger New-TimeSpan Out-Null Register-ScheduledTask Remove-Item Remove-ItemProperty Set-Acl Set-ItemProperty
-Set-StrictMode Split-Path Start-Process Start-ScheduledTask Start-Service Start-Sleep Stop-Process Stop-Service Test-Path
+Set-StrictMode Split-Path Start-Process Start-ScheduledTask Start-Service Start-Sleep Stop-Process Test-Path
 Unregister-ScheduledTask Where-Object Write-Host
 C:\Windows\System32\curl.exe C:\Windows\System32\msiexec.exe C:\Windows\System32\reg.exe C:\Windows\System32\sc.exe
 '@ -split '\s+' | Where-Object { $_ }
@@ -123,6 +123,10 @@ function Get-Edition {
     [pscustomobject]@{ Kind = $(if ($service -or $version -or @(Get-Registration).Count) { 'broken' } else { 'absent' }); Version = '' }
 }
 function Test-NewRegistered($State) { @(Get-Registration | Where-Object { $_.Version -eq $State.Version }).Count -gt 0 }
+function Test-NewInstalled($State) {
+    $now = Get-Edition
+    $now.Kind -eq 'service' -and $now.Version -eq $State.Version -and (Test-NewRegistered $State)
+}
 function Test-PreviousRegistered($Before) { @(Get-Registration | Where-Object { $_.Version -eq $Before.Version }).Count -gt 0 }
 function Get-ProgramHash { (Get-FileHash -LiteralPath $ProgramExe -Algorithm SHA256).Hash }
 
@@ -343,21 +347,37 @@ function Clear-Installer([switch]$Now) {
     Get-Process msiexec -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Seconds 2
 }
-function Wait-Msi([string]$Arguments) {
+# While Windows Installer works on the way back, nobody prints. In the lab it
+# took four minutes once, after a cut (31 Dec 2026). It gets a limit, shorter
+# when the shop already lost its power; after that the way back is by hand.
+$AfterCut = $false
+function Set-AfterCut { $script:AfterCut = $true }
+function Get-MsiLimit([string]$Operation) {
+    if ($Operation -eq 'install') { if ($AfterCut) { 75 } else { 150 } } elseif ($AfterCut) { 45 } else { 90 }
+}
+function Wait-Msi([string]$Arguments, [int]$Seconds = 120) {
     $process = Start-Process -FilePath $MsiExec -ArgumentList $Arguments -PassThru
     try {
         $null = $process.Handle
-        for ($i = 0; $i -lt 150; $i++) {
-            if ($process.WaitForExit(2000)) { return $process.ExitCode }
+        $until = [datetime]::Now.AddSeconds($Seconds)
+        while ([datetime]::Now -lt $until) {
+            if ($process.WaitForExit(1000)) { return $process.ExitCode }
             Update-Notice
         }
-        throw 'Windows Installer is taking too long.'
     } finally { $process.Dispose() }
+    try { Clear-Installer -Now } catch { Write-SetupLog 'installer-not-stopped' $_ }
+    throw "Windows Installer took more than $Seconds seconds."
 }
 # -Settle: only to make Windows undo what a power cut interrupted. Its result
 # does not matter; what is on the disk afterwards does.
 function Invoke-Msi([ValidateSet('install', 'remove', 'previous')][string]$Operation, [switch]$Settle) {
     if ($Operation -eq 'install') { Assert-Kit }
+    # What a cut left half created: the package refuses a service that is not on
+    # Windows' list, and cannot replace a file that is running.
+    if ($Operation -ne 'remove' -and (Get-PrintService) -and !@(Get-Registration | Where-Object { [version]$_.Version -ge [version]'0.2.0' }).Count) {
+        Write-SetupLog 'loose-service'
+        Remove-PrintService
+    }
     $target = switch ($Operation) {
         'install' { "/i `"$(Join-Path $SetupRoot 'service.msi')`"" }
         'previous' { "/i `"$(Join-Path $SetupRoot 'anterior.msi')`"" }
@@ -365,7 +385,7 @@ function Invoke-Msi([ValidateSet('install', 'remove', 'previous')][string]$Opera
         'remove' { "/x $(@(Get-Registration | Where-Object { [version]$_.Version -ge [version]'0.2.0' })[0].Code)" }
     }
     $log = Join-Path $SetupRoot "$Operation.msi.log"
-    $code = Wait-Msi "$target /qn /norestart /l*! `"$log`""
+    $code = Wait-Msi "$target /qn /norestart /l*! `"$log`"" (Get-MsiLimit $Operation)
     Write-SetupLog "msi-$Operation-$code"
     if ($Settle) { return }
     # 3010: done, and an open window only delays deleting the old file.
@@ -393,6 +413,23 @@ function Read-ServiceStatus {
         $answer.Result | ConvertFrom-Json
     } finally { $pipe.Dispose() }
 }
+# Two independent ways to ask. On 31 Dec 2026 a fault in the first one made the
+# installer remove a program that was working.
+function Get-ServiceView {
+    try { return Read-ServiceStatus } catch { $why = $_.Exception.Message }
+    $row = @(Get-NetTCPConnection -State Listen -LocalPort 8181 -ErrorAction SilentlyContinue)
+    $service = Get-PrintService
+    if ($row.Count -eq 1 -and $service -and $service.State -eq 'Running') {
+        $engine = Get-CimInstance Win32_Process -Filter "ProcessId=$($row[0].OwningProcess)"
+        $health = Get-OldHealth
+        if ($engine -and $engine.ParentProcessId -eq $service.ProcessId -and $health -and $health.ok) {
+            if (!$script:SecondWay) { $script:SecondWay = $true; Write-SetupLog "asked-by-the-local-port ($why)" }
+            return [pscustomobject]@{ ok = $true; version = $health.version; paired = $health.relay.paired; connected = $health.relay.connected; printers = $health.printer_count }
+        }
+    }
+    throw $why
+}
+$SecondWay = $false
 # A shop can already have a newer engine than its package. `Paired` null:
 # whatever it is now. A computer without internet is not a
 # failed installation; a reachable server that never connects is.
@@ -400,12 +437,13 @@ function Assert-ServiceHealthy([string]$Version, $Paired) {
     $start = [datetime]::Now
     $answered = $false
     $why = 'no answer'
+    $said = ''
     while ([datetime]::Now -lt $start.AddMinutes(3)) {
         Update-Notice
         try {
             $service = Get-PrintService
             if ($service -and $service.State -eq 'Stopped') { Start-Service GourmelyPrint }
-            $status = Read-ServiceStatus
+            $status = Get-ServiceView
             $answered = $true
             $local = @(Get-Printer | Where-Object { $_.Type -eq 'Local' }).Count
             $why = "version=$($status.version) paired=$($status.paired) connected=$($status.connected) printers=$($status.printers) of $local"
@@ -420,6 +458,8 @@ function Assert-ServiceHealthy([string]$Version, $Paired) {
                 if ([datetime]::Now -gt $start.AddSeconds(90) -and !(Test-ServerReachable)) { Write-SetupLog 'healthy-without-internet'; return }
             }
         } catch { $why = $_.Exception.Message }
+        # Each new reason once: whoever reads this was not there.
+        if ($why -ne $said) { $said = $why; Write-SetupLog "waiting $why" }
         # A program that never answered does not get the whole three minutes.
         if (!$answered -and [datetime]::Now -gt $start.AddSeconds(100)) { break }
         Start-Sleep -Seconds 3
@@ -450,14 +490,19 @@ function Remove-Task([string]$Name) {
 }
 # Can the previous program open and read its station right now?
 function Test-OldReady($Before) {
-    if (![IO.File]::Exists($ProgramExe) -or (Get-PrintService)) { return $false }
-    if ((Get-ProgramHash) -ne $Before.Hash) { return $false }
-    $sid = Get-StationOwner $Before
-    if (!$sid -or ![IO.File]::Exists($StationConfig)) { return $true }
-    foreach ($path in (Split-Path $StationConfig), $StationConfig) {
-        $rules = (Get-Acl -LiteralPath $path).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
-        if (!@($rules | Where-Object { $_.IdentityReference.Value -eq $sid -and $_.AccessControlType -eq 'Allow' -and $_.FileSystemRights -eq 'FullControl' }).Count) { return $false }
+    $why = if (![IO.File]::Exists($ProgramExe)) { 'no program' }
+    elseif (Get-PrintService) { 'the service is there' }
+    elseif ((Get-ProgramHash) -ne $Before.Hash) { 'another file' }
+    else {
+        $sid = Get-StationOwner $Before
+        if ($sid -and [IO.File]::Exists($StationConfig)) {
+            foreach ($path in (Split-Path $StationConfig), $StationConfig) {
+                $rules = (Get-Acl -LiteralPath $path).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+                if (!@($rules | Where-Object { $_.IdentityReference.Value -eq $sid -and $_.AccessControlType -eq 'Allow' -and $_.FileSystemRights -eq 'FullControl' }).Count) { 'the station belongs to another user'; break }
+            }
+        }
     }
+    if ($why) { Write-SetupLog "previous-not-ready: $why"; return $false }
     $true
 }
 # The user whose program it was: the one that had it open, or the one that the
@@ -467,20 +512,27 @@ function Get-StationOwner($Before) {
     $key = 'HKLM:\SOFTWARE\GourmelyPrint\Migration'
     if (Test-Path -LiteralPath $key) { (Get-Item -LiteralPath $key).GetValue('PreviousPrincipal') }
 }
+# Without waiting for Windows to forget it: nothing here keeps it open.
+function Remove-PrintService {
+    & 'C:\Windows\System32\sc.exe' config GourmelyPrint start= disabled | Out-Null
+    & 'C:\Windows\System32\sc.exe' stop GourmelyPrint | Out-Null
+    for ($i = 0; $i -lt 10; $i++) {
+        $left = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match '--(service|engine)\b' -and $_.Name -in 'print-bridge.exe', 'engine-a.exe', 'engine-b.exe' })
+        if (!$left.Count) { break }
+        # Five seconds to finish a ticket, then it has to go.
+        if ($i -ge 5) { foreach ($row in $left) { Stop-Process -Id $row.ProcessId -Force -ErrorAction SilentlyContinue } }
+        Start-Sleep -Seconds 1
+    }
+    & 'C:\Windows\System32\sc.exe' delete GourmelyPrint | Out-Null
+    # Its own mark: with it and without a service, the package refuses.
+    Remove-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\GourmelyPrint\Installer' -Name ServiceProduct -ErrorAction SilentlyContinue
+    for ($i = 0; $i -lt 5 -and (Get-PrintService); $i++) { Start-Sleep -Seconds 1 }
+}
 # Without Windows Installer: remove the service, put the same file back and
 # return the station to its user. Each part is tried even if another fails.
 function Repair-OldProgram($Before) {
     Write-SetupLog 'by-hand'
-    Try-Step 'hand-service' {
-        if (Get-PrintService) {
-            & 'C:\Windows\System32\sc.exe' config GourmelyPrint start= disabled | Out-Null
-            Stop-Service GourmelyPrint -Force -ErrorAction SilentlyContinue
-            Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match '--(service|engine)\b' -and $_.Name -in 'print-bridge.exe', 'engine-a.exe', 'engine-b.exe' } |
-                ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-            & 'C:\Windows\System32\sc.exe' delete GourmelyPrint | Out-Null
-            for ($i = 0; $i -lt 20 -and (Get-PrintService); $i++) { Start-Sleep -Seconds 1 }
-        }
-    }
+    Try-Step 'hand-service' { if (Get-PrintService) { Remove-PrintService } }
     Try-Step 'hand-file' {
         if (![IO.File]::Exists($ProgramExe) -or (Get-ProgramHash) -ne $Before.Hash) {
             [void][IO.Directory]::CreateDirectory((Split-Path $ProgramExe))
@@ -507,11 +559,10 @@ function Repair-OldProgram($Before) {
             Remove-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\GourmelyPrint\Migration' -Name PreviousPrincipal -ErrorAction SilentlyContinue
         }
     }
-    Try-Step 'hand-registration' {
-        foreach ($row in @(Get-Registration | Where-Object { [version]$_.Version -ge [version]'0.2.0' })) { Remove-Registration $row.Code }
-        # Its own mark: with it and without a service, the package refuses.
-        Remove-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\GourmelyPrint\Installer' -Name ServiceProduct -ErrorAction SilentlyContinue
-    }
+}
+# After the previous program is open: this reads thousands of keys.
+function Remove-NewRegistration {
+    foreach ($row in @(Get-Registration | Where-Object { [version]$_.Version -ge [version]'0.2.0' })) { Remove-Registration $row.Code }
 }
 # Windows writes a product code in its own order in some places.
 function ConvertTo-Packed([string]$Code) {

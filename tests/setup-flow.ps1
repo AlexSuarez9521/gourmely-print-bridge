@@ -107,6 +107,8 @@ function Invoke-Msi([string]$Operation, [switch]$Settle) {
         Change 'settle' { Undo-Package-Windows }
     }
     if ($Operation -eq 'previous' -and $shop.saved -in $shop.reg) { return }
+    # A service that is not on Windows' list: the package would refuse it.
+    if ($Operation -ne 'remove' -and $shop.svc -and !@($shop.reg | Where-Object { $_ -in 'new', 'mid' }).Count) { Change 'loose' { $shop.svc = $false; $shop.running = $false } }
     # Windows does nothing for a product that it already believes installed.
     if ($Operation -eq 'install' -and 'new' -in $shop.reg) { return }
     if ($Operation -eq 'remove' -and 'new' -notin $shop.reg) { throw 'Windows Installer: remove 1605' }
@@ -143,19 +145,21 @@ function Start-Notice($Before) { Change 'notice' { $shop.notice = 'instalando' }
 function Set-Notice($Text) { if (!$shop.dark) { $shop.notice = $Text } }
 function Wait-PrintersQuiet { Light; if ($shop.fault -eq 'quiet') { throw 'Printers are busy.' } }
 function Get-InstallerState { Light; if ($shop.msiexec) { 'busy' } elseif ($shop.inProgress) { 'suspended' } else { 'idle' } }
+function Set-AfterCut { }
 function Test-InstallerStuck { Light; $false }
 function Clear-Installer([switch]$Now) { Light; $shop.msiexec = $false }
 function Stop-OldProgram($Before) { Change 'close' { $shop.desktop = $false } }
 function Test-OldRunning { Light; $shop.desktop }
 function Test-OldReady($Before) { Light; $shop.file -eq $Before.File -and !$shop.svc -and $shop.acl -eq 'cashier' }
 function Test-NewRegistered($State) { Light; 'new' -in $shop.reg }
+function Test-NewInstalled($State) { $now = Get-Edition; $now.Kind -eq 'service' -and $now.Version -eq $State.Version -and 'new' -in $shop.reg }
 function Test-PreviousRegistered($Before) { Light; $Before.File -in $shop.reg }
 function Repair-OldProgram($Before) {
     Change 'hand-service' { $shop.svc = $false; $shop.running = $false }
     Change 'hand-file' { $shop.file = $shop.exeCopy }
     Change 'hand-owner' { $shop.acl = 'cashier' }
-    Change 'hand-registration' { $shop.reg = @($shop.reg | Where-Object { $_ -ne 'new' }) }
 }
+function Remove-NewRegistration { Change 'hand-registration' { $shop.reg = @($shop.reg | Where-Object { $_ -ne 'new' }) } }
 function Assert-ServiceHealthy($Version, $Paired) {
     Light
     if (!(Test-NewPrints)) { throw 'unhealthy' }
@@ -216,7 +220,7 @@ Check ((Invoke-Setup) -eq 'returned' -and (Assert-SomebodyPrints 'earlier servic
 # Every named step fails for ever, forward and on the way back.
 $faults = 'state', 'copy', 'history-copy', 'history', 'task', 'untask', 'notice', 'quiet', 'close', 'old-start', 'old-start-back', 'settle',
     'install-begin', 'install-copy', 'install-owner', 'install-start', 'install-commit',
-    'remove-begin', 'remove-owner', 'remove-commit', 'previous-begin', 'previous-copy', 'previous-commit', 'hand-service'
+    'remove-begin', 'remove-owner', 'remove-commit', 'previous-begin', 'previous-copy', 'previous-commit', 'hand-service', 'hand-registration', 'loose'
 foreach ($healthy in $true, $false) {
     foreach ($fault in $faults) {
         New-Shop; $shop.healthy = $healthy; $shop.fault = $fault
@@ -257,11 +261,13 @@ foreach ($healthy in $true, $false) { foreach ($settles in $true, $false) { fore
         $cuts++
         $who = Assert-SomebodyPrints "cut $at ($where), healthy=$healthy settles=$settles signedIn=$signedIn"
         # Nobody signed in, and Windows was working: finish, do not wait for DAYANA.
-        if ($healthy -and $settles -and !$signedIn -and $where -match '(before|after) install-') { Check ($who -eq 'new' -or $where -eq 'before install-begin') "cut $at ($where): $who waits for a person" }
+        if ($healthy -and $settles -and !$signedIn -and $where -match '(before|after) install-') { Check ($who -eq 'new') "cut $at ($where): $who waits for a person" }
         if ($healthy -and $settles -and $signedIn) { $rows += [pscustomobject]@{ Cut = $where; Prints = $who } }
         # And it ends: no task that repeats for ever.
         Step-Minutes 3
         Check (!$shop.task) "cut $at ($where): the task never ends, log=$($shop.log -join ' / ')"
+        # What prints is also what Windows has on its list.
+        if ($settles) { Check ((Get-Who) -ne 'new' -or 'new' -in $shop.reg) "cut $at ($where): a service that nobody could update" }
         # Running the installer again always works.
         if ($healthy -and $signedIn) {
             $shop.settles = $true
@@ -288,6 +294,7 @@ foreach ($healthy in $true, $false) { foreach ($settles in $true, $false) {
             if (!$shop.dark) { break }
             Restart-Shop
             $double++
+            if ($settles) { Check ((Get-Who) -ne 'new' -or 'new' -in $shop.reg) "cut $first and again $second`: a service that nobody could update" }
             [void](Assert-SomebodyPrints "cut $first and again $second ($($shop.trace[-1])), healthy=$healthy settles=$settles")
         }
     }

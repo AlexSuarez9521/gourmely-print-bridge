@@ -46,6 +46,8 @@ function Undo-Setup($State) {
         Try-Step 'old-start' { Restore-OldStart }
         # The only step that may stop here, and then the task tries again.
         Restore-OldProgram $before
+        # It prints again. Now what can be slow, so that the installer works later.
+        Try-Step 'registration' { Remove-NewRegistration }
         Try-Step 'check' {
             $now = Get-Edition
             if ($now.Kind -ne 'legacy' -or $now.Version -ne $before.Version) { throw "Windows shows $($now.Kind) $($now.Version)" }
@@ -104,26 +106,26 @@ function Invoke-Setup {
 function Invoke-Resume {
     $state = Read-State
     if (!$state -or $state.Phase -in 'done', 'returned') { Unregister-Resume; return 'nothing' }
+    Set-AfterCut
     if ((Get-InstallerState) -eq 'busy') {
         # Really alive, and it has a limit.
         if (!(Test-InstallerStuck)) { return 'wait' }
         Clear-Installer -Now
     }
-    if ($state.Phase -eq 'installing' -and (Get-InstallerState) -eq 'suspended' -and !(Test-OldRunning)) {
-        # The power was cut inside Windows Installer. Once, and only once, go
-        # forward: the new program prints without anybody signing in.
+    if ($state.Phase -eq 'installing' -and !(Test-NewInstalled $state) -and !(Test-OldRunning)) {
+        # The power was cut in the middle and nothing prints. Once, and only
+        # once, go forward: the new program prints without anybody signing in.
         Try-Step 'finish' {
             Set-Phase $state 'finishing'
             Invoke-Msi 'install'
         }
     }
-    if ($state.Phase -ne 'returning' -and (Get-InstallerState) -eq 'idle') {
-        $now = Get-Edition
-        if ($now.Kind -eq 'service' -and $now.Version -eq $state.Version) {
-            $healthy = $false
-            try { Test-NewProgram $state; $healthy = $true } catch { Write-SetupLog 'failed' $_ }
-            if ($healthy) { Complete-Setup $state; return 'done' }
-        }
+    # Working is not enough: a service that Windows does not have on its list of
+    # programs could never be updated or removed again.
+    if ($state.Phase -ne 'returning' -and (Get-InstallerState) -ne 'busy' -and (Test-NewInstalled $state)) {
+        $healthy = $false
+        try { Test-NewProgram $state; $healthy = $true } catch { Write-SetupLog 'failed' $_ }
+        if ($healthy) { Complete-Setup $state; return 'done' }
     }
     Undo-Setup $state
     return 'returned'
