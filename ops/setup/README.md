@@ -87,6 +87,23 @@ folder `GourmelyPrint` of the artifact `definitive-candidate` of a green run.
    the station in GourmelyHub. That is the end of the visit.
 5. Exit 10: 0.1.9 is printing again. Keep `setup.log` and stop.
 
+## The same end by every road
+
+Each cut in the lab is compared with a normal installation: service, what
+Windows lists, permissions, logon entry, tasks, icons and undo scripts.
+
+- **Going forward** the old logon entry, the old task and the old folder of the
+  Start menu go away. The desktop icon stays and shows whether printing works
+  (`--status`). A cut after «done» is tidied at the next run.
+- **Going back** the two icons of 0.2.0 go away and those of 0.1.x return.
+
+Accepted, because they change nothing in what prints or starts:
+
+- After a return by hand, Windows runs the previous package once more to list it
+  again. It took up to 39 seconds in the lab, with 0.1.9 already printing.
+- `setup.log` can say `previous-open` twice: the second one is the check after
+  that package.
+
 ## What is proved, and where
 
 The Windows column is what the workflow checks. It counts only after a green
@@ -94,7 +111,7 @@ run of the commit that is going to be installed.
 
 | | This Mac | Windows lab | Only a real shop |
 |---|---|---|---|
-| A cut at every step, and a second cut during the recovery | simulated, 2320 cuts, 864 of them next to another installer | 26 real ones, 9 of them going back, and once without Windows Installer (`ops/setup/cuts.ps1`) | pulling the plug |
+| A cut at every step, and a second cut during the recovery | simulated, 2528 cuts, 896 of them next to another installer | 26 real ones, 9 of them going back, and once without Windows Installer (`ops/setup/cuts.ps1`) | pulling the plug |
 | Every step failing for ever, or once | simulated | | |
 | What Windows Installer does with an interrupted installation | both answers simulated | yes, killing it in the middle | |
 | Over 0.1.9, over the published 0.1.7, clean | | yes | |

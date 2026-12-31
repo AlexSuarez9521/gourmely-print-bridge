@@ -96,6 +96,12 @@ test('an interrupted installation is told apart from one that is alive', () => {
   assert.equal((machine.match(/InProgress/g).length), 4);
 });
 
+test('the rehearsal of the cuts runs from start to end with the shapes seen on Windows', () => {
+  const run = pwsh('-File', 'tests/cuts-shape.ps1', '-Work', mkdtempSync(join(tmpdir(), 'cuts-')));
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.match(run.stdout, /Cuts rehearsal passed; \d+ rows in 7 parts/);
+});
+
 test('only what is proved to be ours is stopped or deleted', () => {
   const dir = mkdtempSync(join(tmpdir(), 'config-'));
   const run = pwsh('-Command', `. ./ops/setup/machine.ps1

@@ -56,7 +56,7 @@ function Get-KitVersion {
 
 # ---- state that survives a power cut ----------------------------------------
 function New-SetupState([string]$Version, $Before) {
-    [pscustomobject]@{ Version = $Version; Before = $Before; Phase = ''; Later = $false; Since = Get-Stamp }
+    [pscustomobject]@{ Version = $Version; Before = $Before; Phase = ''; Later = $false; Since = Get-Stamp; Tidy = $false }
 }
 # When this attempt began, as text that PowerShell does not turn into a date.
 function Get-Stamp { [string][datetime]::UtcNow.Ticks }
@@ -707,6 +707,46 @@ function Restore-OldProgram($Before) {
     Write-SetupLog 'previous-open-without-local-port'
 }
 
+# ---- icons ------------------------------------------------------------------
+# 0.1.x keeps its icons when it is upgraded, and they open the new program
+# without a word: a cashier would click and see nothing. The one on the desktop
+# now shows whether printing works; the old folder of the Start menu goes away,
+# because the new one has its own. Copies are kept for the way back.
+$MenuFolder = 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs'
+$OldIcons = @("$MenuFolder\GourmelyPrint Bridge\GourmelyPrint Bridge.lnk", 'C:\Users\Public\Desktop\GourmelyPrint Bridge.lnk')
+$NewIcons = @("$MenuFolder\GourmelyPrint Bridge.lnk", "$MenuFolder\Conectar GourmelyPrint.lnk")
+function Save-OldIcons([string]$Folder) {
+    for ($i = 0; $i -lt $OldIcons.Count; $i++) {
+        $copy = Join-Path $Folder "icono-$i.lnk"
+        # The first copy is the original one. A second pass must not replace it.
+        if ([IO.File]::Exists($OldIcons[$i]) -and ![IO.File]::Exists($copy)) { [IO.File]::Copy($OldIcons[$i], $copy) }
+    }
+    if ([IO.File]::Exists($OldIcons[0])) { [IO.File]::Delete($OldIcons[0]) }
+    $menu = Split-Path $OldIcons[0]
+    if ([IO.Directory]::Exists($menu) -and !@([IO.Directory]::GetFileSystemEntries($menu)).Count) { [IO.Directory]::Delete($menu) }
+    if ([IO.File]::Exists($OldIcons[1])) {
+        $shell = New-Object -ComObject WScript.Shell
+        $icon = $shell.CreateShortcut($OldIcons[1])
+        $icon.TargetPath = $ProgramExe
+        $icon.Arguments = '--status'
+        $icon.Save()
+        [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)
+    }
+}
+function Restore-OldIcons([string]$Folder) {
+    for ($i = 0; $i -lt $OldIcons.Count; $i++) {
+        $copy = Join-Path $Folder "icono-$i.lnk"
+        if (![IO.File]::Exists($copy)) { continue }
+        [void][IO.Directory]::CreateDirectory((Split-Path $OldIcons[$i]))
+        [IO.File]::Copy($copy, $OldIcons[$i], $true)
+    }
+}
+# After a return by hand nobody removed them, and they open an error of Windows.
+function Remove-NewIcons {
+    if (Get-PrintService) { return }
+    foreach ($path in $NewIcons) { if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) } }
+}
+
 # ---- the old ways of starting -----------------------------------------------
 # Only of the users that are signed in. In any other session the old entry
 # starts the new program, which sees its own service and closes in silence.
@@ -717,6 +757,7 @@ function Get-UserHives([string]$Key) {
 function Remove-OldStart {
     $saved = Join-Path $SetupRoot 'arranque-anterior'
     if (!(Test-Path -LiteralPath $saved)) { [void](New-Item -ItemType Directory -Path $saved) }
+    Try-Step 'icons' { Save-OldIcons $saved }
     $entries = @(foreach ($path in @(Get-UserHives '\Software\Microsoft\Windows\CurrentVersion\Run') + 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run') {
         if (!(Test-Path -LiteralPath $path)) { continue }
         $key = Get-Item -LiteralPath $path
@@ -763,6 +804,7 @@ function Set-UserRun([string]$Sid, [string]$Name, [string]$Value) {
 function Restore-OldStart {
     $saved = Join-Path $SetupRoot 'arranque-anterior'
     if (!(Test-Path -LiteralPath $saved)) { return }
+    Try-Step 'icons' { Restore-OldIcons $saved }
     $list = Join-Path $saved 'run.json'
     if ([IO.File]::Exists($list)) {
         foreach ($entry in @([IO.File]::ReadAllText($list) | ConvertFrom-Json | ForEach-Object { $_ })) {

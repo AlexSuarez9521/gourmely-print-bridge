@@ -115,7 +115,8 @@ function Invoke-Cut([string]$Name, [scriptblock]$When, [string]$Extra = '') {
     $last = Get-Who
     $ticket = if ($last) { Test-Ticket } else { '' }
     # By every road the shop ends like after a normal installation.
-    $different = if ($last) { @(Compare-Footprint $(if ($last -eq 'new') { $footprintNew } else { $footprintOld })) } else { @() }
+    $normal = if ($last -eq 'old') { $footprintOld } else { $footprintNew }
+    $different = Compare-Footprint $normal
     foreach ($line in $different) { Say "different from a normal one, $line" }
     # A state that nobody saw is a cut after the end: it still has to print.
     $ok = $ended -and !$two -and $last -in 'old', 'new' -and $first -le 60 -and $who -and $ticket -eq 'one ticket' -and !$different.Count
@@ -131,7 +132,7 @@ function Invoke-Again([string]$Name) {
     foreach ($i in 1..20) { $who = Get-Who; if ($who) { break }; Start-Sleep -Seconds 1 }
     $ticket = Test-Ticket
     UserPrograms | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-    $different = @(Compare-Footprint $footprintNew)
+    $different = Compare-Footprint $footprintNew
     foreach ($line in $different) { Say "second run, different from a normal one, $line" }
     $ok = $p.ExitCode -eq 0 -and $who -eq 'new' -and $ticket -eq 'one ticket' -and !$different.Count
     if (!$ok) { Show-Log }
@@ -148,6 +149,14 @@ if ((Get-Who) -ne 'new' -or (Test-Ticket) -ne 'one ticket') { Show-Log; throw 'T
 $footprintNew = @(Get-Footprint)
 Say 'a normal installation leaves:'
 $footprintNew | ForEach-Object { Write-Host "    $_" }
+# Every row is compared with this one, so this one has to be right by itself.
+$icons = @($footprintNew | Where-Object { $_ -like 'shortcut *' })
+# The two of the package keep their arguments in Windows Installer's own way.
+if ($icons.Count -ne 3 -or !@($icons | Where-Object { $_ -match '\\Desktop\\GourmelyPrint Bridge\.lnk \[--status\]$' }).Count -or
+    !@($icons | Where-Object { $_ -match '\\Programs\\GourmelyPrint Bridge\.lnk ' }).Count -or !@($icons | Where-Object { $_ -match '\\Programs\\Conectar GourmelyPrint\.lnk ' }).Count) {
+    Show-Log
+    throw "The icons are not right: $($icons -join '; ')"
+}
 Reset-Computer
 
 # One broken row must not hide the others.

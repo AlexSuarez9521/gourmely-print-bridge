@@ -19,6 +19,9 @@ function Try-Step([string]$Name, [scriptblock]$Action) {
 # Usually there is nothing left and the task goes. If another program's work, or
 # some that nobody can tell apart, is still pending, the task stays and watches.
 function Complete-Task($State) {
+    # Everything after «done» or «returned» was also tried. Without this mark,
+    # a cut in between left the old logon task behind (sixth run).
+    Try-Step 'state' { $State.Tidy = $true; Save-State $State }
     $watch = $false
     try { $watch = Test-Leftover $State } catch { Write-SetupLog 'problem-leftover' $_; $watch = $true }
     if ($watch) { Write-SetupLog 'watching'; Try-Step 'watch' { Register-Resume -Watch } }
@@ -65,6 +68,7 @@ function Undo-Setup($State) {
         Try-Step 'hand-rollback' { Remove-Rollback $State }
         Try-Step 'registration' { Remove-NewRegistration }
         Try-Step 'listing' { Restore-Listing $State }
+        Try-Step 'icons' { Remove-NewIcons }
         Restore-OldProgram $before
         Try-Step 'check' {
             $now = Get-Edition
@@ -126,6 +130,10 @@ function Invoke-Resume {
     if (!$state) { Unregister-Resume; return 'nothing' }
     if ($state.Phase -in 'done', 'returned') {
         if (Test-StillRight $state) {
+            if (!$state.Tidy) {
+                if ($state.Phase -eq 'done') { Complete-Setup $state } else { Set-AfterCut; Undo-Setup $state }
+                return 'tidied'
+            }
             if (Test-Leftover $state) { return 'watching' }
             Unregister-Resume
             return 'nothing'
@@ -133,6 +141,7 @@ function Invoke-Resume {
         # Another installer ran what was left and brought the other program back.
         Write-SetupLog 'undone-by-another-installer'
         $state.Phase = if ($state.Phase -eq 'done') { 'installing' } else { 'returning' }
+        $state.Tidy = $false
     }
     Set-AfterCut
     if ((Get-InstallerState) -eq 'busy') {
@@ -169,6 +178,7 @@ function Invoke-GoBack {
     Wait-PrintersQuiet
     $state.Later = $true
     $state.Since = Get-Stamp
+    $state.Tidy = $false
     Set-Phase $state 'returning'
     Register-Resume
     Try-Step 'notice' { Start-Notice $state.Before }

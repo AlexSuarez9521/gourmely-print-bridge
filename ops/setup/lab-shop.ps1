@@ -126,6 +126,10 @@ function Reset-Computer {
     foreach ($path in $data, 'C:\ProgramData\GourmelyPrint.Updates') { if (Test-Path $path) { Rename-Item $path "$(Split-Path $path -Leaf)-$stamp" } }
     foreach ($path in $root, (Split-Path $exe), 'HKLM:\SOFTWARE\GourmelyPrint') { if (Test-Path $path) { Remove-Item $path -Recurse -Force } }
     Remove-ItemProperty -Path $run -Name 'GourmelyPrint Bridge' -ErrorAction SilentlyContinue
+    foreach ($path in "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\GourmelyPrint Bridge", "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\GourmelyPrint Bridge.lnk",
+        "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Conectar GourmelyPrint.lnk", "$env:PUBLIC\Desktop\GourmelyPrint Bridge.lnk") {
+        if (Test-Path $path) { Say "cleaning: $path was left"; Remove-Item $path -Recurse -Force }
+    }
     if ((Kinds) -or (Service) -or (Programs)) { throw 'The computer is not clean' }
 }
 # A shop like Pizza Brava: paired, opened by a logon entry and by a task.
@@ -219,7 +223,7 @@ function Get-Footprint {
     "logon entry $(Test-RunEntry)"
     "tasks $(@(Tasks | Sort-Object) -join ', ')"
     foreach ($place in "$env:ProgramData\Microsoft\Windows\Start Menu", "$env:APPDATA\Microsoft\Windows\Start Menu", "$env:PUBLIC\Desktop", "$env:USERPROFILE\Desktop") {
-        Get-ChildItem $place -Recurse -Filter '*Gourmely*' -ErrorAction SilentlyContinue | Sort-Object FullName | ForEach-Object { "shortcut $($_.FullName)" }
+        Get-ChildItem $place -Recurse -Filter '*Gourmely*' -ErrorAction SilentlyContinue | Sort-Object FullName | ForEach-Object { "shortcut $($_.FullName)$(if ($_.Extension -eq '.lnk') { ' [' + (New-Object -ComObject WScript.Shell).CreateShortcut($_.FullName).Arguments + ']' })" }
     }
     foreach ($name in 'ServiceProduct', 'PreviousPrincipal') {
         $found = @(Get-ChildItem 'HKLM:\SOFTWARE\GourmelyPrint' -ErrorAction SilentlyContinue | Where-Object { $_.GetValue($name) }).Count
@@ -229,8 +233,11 @@ function Get-Footprint {
     "at the next start $(@($pending | ForEach-Object { $_.PendingFileRenameOperations } | Where-Object { $_ -like '*GourmelyPrint Bridge*' }).Count)"
     "undo scripts $(@(Get-Rollback).Count)"
 }
-function Compare-Footprint([string[]]$Normal) {
-    @(Compare-Object $Normal @(Get-Footprint) | ForEach-Object { "$(if ($_.SideIndicator -eq '<=') { 'missing' } else { 'extra' }): $($_.InputObject)" })
+# Always a list, also with nothing or with one: `(Compare-Footprint …).Count` is
+# safe under StrictMode.
+function Compare-Footprint([string[]]$Normal, [string[]]$Now = @(Get-Footprint)) {
+    $lines = @(foreach ($row in @(Compare-Object $Normal $Now)) { "$(if ($row.SideIndicator -eq '<=') { 'missing' } else { 'extra' }): $($row.InputObject)" })
+    , $lines
 }
 # And the proof: one ticket handed to Windows, once. The queue is paused and its
 # port is a closed one of this computer, so the job stays there to be counted.

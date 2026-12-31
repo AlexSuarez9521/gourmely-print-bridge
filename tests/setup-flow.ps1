@@ -26,7 +26,7 @@ function New-Shop([string]$Kind = 'legacy', [string]$Version = '0.1.9', [bool]$P
         desktop = ($Kind -eq 'legacy'); running = ($Kind -eq 'service'); msiexec = $false; notice = $null
         # The scenario.
         version = $Version; paired = $Paired; healthy = $true; signedIn = $true; settles = $true; busy = $false
-        steps = 0; cutAt = 0; dark = $false; fault = ''; faultOnce = $false; throwAt = 0; fullAfter = ''; provable = $true; missed = @(); windows = $true; stranger = ''; strangerUndo = $false; watch = $false; log = @(); two = $false; trace = @()
+        steps = 0; cutAt = 0; dark = $false; fault = ''; faultOnce = $false; throwAt = 0; fullAfter = ''; provable = $true; missed = @(); windows = $true; icons = $(if ($Kind -eq 'legacy') { 'old' } else { '' }); stranger = ''; strangerUndo = $false; watch = $false; log = @(); two = $false; trace = @()
     }
 }
 function Light { if ($shop.dark) { throw [PowerCut]::new() } }
@@ -139,7 +139,7 @@ function Get-Before {
     if ($now.Kind -eq 'broken') { $now.Kind = 'absent' }
     [pscustomobject]@{ Kind = $now.Kind; Version = $now.Version; File = $shop.file; Paired = $shop.paired; Running = $shop.desktop }
 }
-function New-SetupState($Version, $Before) { [pscustomobject]@{ Version = $Version; Before = $Before; Phase = ''; Later = $false; Since = '' } }
+function New-SetupState($Version, $Before) { [pscustomobject]@{ Version = $Version; Before = $Before; Phase = ''; Later = $false; Since = ''; Tidy = $false } }
 function Get-Stamp { 'now' }
 function Save-State($State) { $copy = $State | ConvertTo-Json -Depth 5; Change 'state' { $shop.state = $copy } }
 function Read-State { Light; if ($shop.state) { $shop.state | ConvertFrom-Json } }
@@ -175,6 +175,7 @@ function Repair-OldProgram($State) {
     Change 'hand-owner' { $shop.acl = 'cashier' }
 }
 function Restore-Listing($State) { Light; if (($State.Before.File) -in $shop.reg) { return }; if ($shop.inProgress -or $shop.strangerUndo -or $shop.stranger -eq 'working' -or !$shop.windows) { throw 'pending' }; Change 'listing' { $shop.reg = @($shop.saved) + $shop.reg } }
+function Remove-NewIcons { Light }
 function Remove-OtherRegistration($State) { Light; if (@($shop.reg | Where-Object { $_ -ne 'new' }).Count) { Change 'other-registration' { $shop.reg = @('new') } } }
 function Remove-NewRegistration { Change 'hand-registration' { $shop.reg = @($shop.reg | Where-Object { $_ -ne 'new' }) } }
 function Assert-ServiceHealthy($Version, $Paired) {
@@ -182,8 +183,8 @@ function Assert-ServiceHealthy($Version, $Paired) {
     if (!(Test-NewPrints)) { throw 'unhealthy' }
     if ((Get-Edition).Version -ne $Version) { throw 'another version' }
 }
-function Remove-OldStart { Change 'old-start' { $shop.runCopy = $shop.runCopy -or $shop.run; $shop.run = $false } }
-function Restore-OldStart { Change 'old-start-back' { if ($shop.runCopy) { $shop.run = $true } } }
+function Remove-OldStart { Change 'old-start' { $shop.icons = 'new'; $shop.runCopy = $shop.runCopy -or $shop.run; $shop.run = $false } }
+function Restore-OldStart { Change 'old-start-back' { $shop.icons = 'old'; if ($shop.runCopy) { $shop.run = $true } } }
 function Restore-OldProgram($Before) {
     Light
     if (!$Before.Running -or $shop.desktop) { return }
@@ -301,6 +302,8 @@ foreach ($healthy in $true, $false) { foreach ($settles in $true, $false) { fore
         # By every road the shop ends the same: on Windows' list, what prints.
         $listed = $shop.reg -join ','
         if ($signedIn) { Check ($listed -eq $(if ($shop.file -eq 'new') { 'new' } else { 'old' })) "cut $at ($where) settles=${settles}: Windows lists «$listed» and $($shop.file) prints, log=$($shop.log -join ' / ')" }
+        # Nothing of the other version stays: how it starts, or its icons.
+        if ($signedIn) { Check ($shop.icons -eq $shop.file -and $shop.run -eq ($shop.file -eq 'old')) "cut $at ($where) settles=${settles}: icons=$($shop.icons) logon entry=$($shop.run) and $($shop.file) prints, log=$($shop.log -join ' / ')" }
         # Running the installer again always works.
         if ($healthy -and $signedIn) {
             $shop.settles = $true
