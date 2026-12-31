@@ -1,5 +1,6 @@
 # The visit to a shop, rehearsed on Windows with the package that was already
-# approved. It builds nothing, publishes nothing and signs nothing.
+# approved. It builds nothing, publishes nothing and signs nothing. A machine
+# whose antivirus does not turn on is not an answer: another one takes over.
 name: Visit rehearsal
 on:
   push:
@@ -7,49 +8,107 @@ on:
 
 permissions:
   contents: read
-  # Only to download what the approved run left.
   actions: read
 
 jobs:
-  visit:
-    if: github.repository == 'AlexSuarez9521/gourmely-print-bridge'
-    runs-on: windows-latest
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        road: [completa, volver]
+  completa-1:
+    uses: ./.github/workflows/visit-road.yml
+    with:
+      road: completa
+      turn: '1'
+
+  completa-2:
+    needs: completa-1
+    if: needs.completa-1.outputs.usable == 'false'
+    uses: ./.github/workflows/visit-road.yml
+    with:
+      road: completa
+      turn: '2'
+
+  completa-3:
+    needs: completa-2
+    if: needs.completa-2.outputs.usable == 'false'
+    uses: ./.github/workflows/visit-road.yml
+    with:
+      road: completa
+      turn: '3'
+
+  corte-1:
+    uses: ./.github/workflows/visit-road.yml
+    with:
+      road: corte
+      turn: '1'
+
+  corte-2:
+    needs: corte-1
+    if: needs.corte-1.outputs.usable == 'false'
+    uses: ./.github/workflows/visit-road.yml
+    with:
+      road: corte
+      turn: '2'
+
+  corte-3:
+    needs: corte-2
+    if: needs.corte-2.outputs.usable == 'false'
+    uses: ./.github/workflows/visit-road.yml
+    with:
+      road: corte
+      turn: '3'
+
+  # On 31 Dec one machine of this road stopped answering and the next one was
+  # green. Six at once, to know how often it happens and where.
+  volver-1:
+    uses: ./.github/workflows/visit-road.yml
+    with:
+      road: volver
+      turn: '1'
+
+  volver-2:
+    uses: ./.github/workflows/visit-road.yml
+    with:
+      road: volver
+      turn: '2'
+
+  volver-3:
+    uses: ./.github/workflows/visit-road.yml
+    with:
+      road: volver
+      turn: '3'
+
+  volver-4:
+    uses: ./.github/workflows/visit-road.yml
+    with:
+      road: volver
+      turn: '4'
+
+  volver-5:
+    uses: ./.github/workflows/visit-road.yml
+    with:
+      road: volver
+      turn: '5'
+
+  volver-6:
+    uses: ./.github/workflows/visit-road.yml
+    with:
+      road: volver
+      turn: '6'
+
+  verdict:
+    needs: [completa-1, completa-2, completa-3, corte-1, corte-2, corte-3, volver-1, volver-2, volver-3, volver-4, volver-5, volver-6]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '24'
-          package-manager-cache: false
-      # Run 52928447506, commit 5641c6f. The script compares every hash.
-      - uses: actions/download-artifact@v5
-        with:
-          name: definitive-candidate
-          path: candidate
-          run-id: 52928447506
-          github-token: ${{ github.token }}
-      # The 0.1.9 of the same run. GitHub deletes it on 2 January 2027.
-      - uses: actions/download-artifact@v5
-        with:
-          name: lab-packages
-          path: input
-          run-id: 52928447506
-          github-token: ${{ github.token }}
-      - name: The same steps as in the shop, over a remote session
-        shell: pwsh
+      - name: Every road passed on some machine, and failed on none
         env:
-          LAB_ENVIRONMENT: ${{ runner.environment }}
-        run: ./ops/visit/lab.ps1 -Candidate (Resolve-Path candidate).Path -Legacy (Resolve-Path input/legacy.msi).Path -Road '${{ matrix.road }}'
-      - name: Keep what each step said, the papers and the pictures of the screen
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: visit-${{ matrix.road }}
-          retention-days: 14
-          path: ${{ runner.temp }}/evidence
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          bad=0
+          for road in completa volver corte; do
+            passed=$(jq -r --arg r "$road-" '[to_entries[] | select(.key | startswith($r)) | select(.value.result == "success" and .value.outputs.usable == "true")] | length' <<<"$NEEDS")
+            failed=$(jq -r --arg r "$road-" '[to_entries[] | select(.key | startswith($r)) | select(.value.result != "success" and .value.result != "skipped")] | length' <<<"$NEEDS")
+            echo "$road: passed on $passed, failed on $failed"
+            if [ "$passed" = 0 ] || [ "$failed" != 0 ]; then bad=1; fi
+          done
+          exit $bad

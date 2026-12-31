@@ -60,12 +60,13 @@ function Show-Sign([string]$Word, [int]$Seconds) {
     Remove-Sign
     New-Item -ItemType Directory "$Sign\visto" | Out-Null
     Copy-Item "$Base\cartel.ps1" "$Sign\cartel.ps1"
-    # The person may only write down there what was seen.
-    & 'C:\Windows\System32\icacls.exe' "$Sign\visto" /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+    # The person may only write in this one file, not put others in the folder.
+    [IO.File]::WriteAllText("$Sign\visto\visto.txt", '')
+    & 'C:\Windows\System32\icacls.exe' "$Sign\visto\visto.txt" /grant '*S-1-5-32-545:(R,W)' | Out-Null
     Set-Sign $Word
     $action = New-ScheduledTaskAction -Execute $PS -Argument "-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Sign\cartel.ps1`""
     $who = New-ScheduledTaskPrincipal -UserId ([string](Invoke-CimMethod -InputObject $shell[0] -MethodName GetOwnerSid).Sid) -LogonType Interactive -RunLevel Limited
-    $how = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Priority 4 -ExecutionTimeLimit (New-TimeSpan -Minutes 45)
+    $how = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Priority 4 -ExecutionTimeLimit (New-TimeSpan -Minutes 35)
     Register-ScheduledTask -TaskName (TaskName 'cartel') -TaskPath '\' -Action $action -Principal $who -Settings $how -Force | Out-Null
     Start-ScheduledTask -TaskName (TaskName 'cartel') -TaskPath '\'
     for ($i = 0; $i -lt $Seconds * 2; $i++) {

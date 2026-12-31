@@ -22,7 +22,7 @@ $amber = [Drawing.ColorTranslator]::FromHtml('#e0912f')
 $green = [Drawing.ColorTranslator]::FromHtml('#4f9d69')
 $orders = Join-Path $PSScriptRoot 'estado.txt'
 $record = Join-Path $PSScriptRoot 'visto\visto.txt'
-function Read-Order { try { [IO.File]::ReadAllText($orders).Trim() -split '\|' } catch { @('', '0') } }
+function Read-Order { try { [IO.File]::ReadAllText($orders).Trim() -split '\|' } catch { @('', '') } }
 function New-Notice($Screen) {
     $b = $Screen.Bounds
     $form = New-Object Windows.Forms.Form
@@ -76,20 +76,23 @@ $script:started = [datetime]::Now
 $timer = New-Object Windows.Forms.Timer
 $timer.Interval = 1000
 $timer.Add_Tick({
+    $order = @(Read-Order)
+    # First of all, whether it must leave. Nothing below may keep it on the till:
+    # not a full disk, not a missing folder, not the death of whoever put it up.
+    $alive = $false
+    try { $alive = $order.Count -eq 2 -and [int]$order[1] -gt 4 -and (Get-Process -Id ([int]$order[1]) -ErrorAction Stop).ProcessName -like 'p*w*sh*' } catch { $alive = $false }
+    if ($alive) { $script:gone = $null } elseif (!$script:gone) { $script:gone = [datetime]::Now }
+    if ($order[0] -eq 'fin' -or ($script:gone -and ([datetime]::Now - $script:gone).TotalSeconds -gt 20) -or ([datetime]::Now - $script:started).TotalMinutes -gt 30) {
+        $script:leave = $true; [Windows.Forms.Application]::Exit(); return
+    }
     try {
-        $order = @(Read-Order)
         if ($order[0] -ne $script:word -and $words.ContainsKey($order[0])) { Set-Word $order[0]; foreach ($form in $script:forms) { $form.Refresh() } }
         # Above whatever opened after it, without taking the keyboard.
         foreach ($form in $script:forms) { [void][Visita.Win]::SetWindowPos($form.Handle, [IntPtr](-1), 0, 0, 0, 0, 0x53) }
         # Windows needs a moment to paint before the look.
         Start-Sleep -Milliseconds 80
         [IO.File]::AppendAllText($record, "$([datetime]::Now.ToString('HH:mm:ss'))|$($script:word)|$(Get-Seen)/$($script:forms.Count)`r`n")
-        # It never stays in the way: whoever does the work died, or far too long.
-        if (Get-Process -Id ([int]$order[1]) -ErrorAction SilentlyContinue) { $script:gone = $null } elseif (!$script:gone) { $script:gone = [datetime]::Now }
-        if ($order[0] -eq 'fin' -or ($script:gone -and ([datetime]::Now - $script:gone).TotalSeconds -gt 20) -or ([datetime]::Now - $script:started).TotalMinutes -gt 40) {
-            $script:leave = $true; [Windows.Forms.Application]::Exit()
-        }
-    } catch { if (([datetime]::Now - $script:started).TotalMinutes -gt 40) { $script:leave = $true; [Windows.Forms.Application]::Exit() } }
+    } catch { return }
 })
 foreach ($form in $script:forms) { $form.Show() }
 $timer.Start()

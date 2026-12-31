@@ -1,0 +1,19 @@
+name: Look at the rehearsal
+description: Shows what is new for a while and sends the evidence away, so that it survives the machine.
+inputs:
+  name:
+    description: Name of the artifact
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: look
+      if: env.VISIT_ENDED != 'true'
+      shell: pwsh
+      run: ./ops/visit/lab-follow.ps1
+    - if: steps.look.outcome == 'success'
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.name }}
+        retention-days: 14
+        path: ${{ runner.temp }}/look

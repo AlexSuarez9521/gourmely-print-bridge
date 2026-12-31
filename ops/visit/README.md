@@ -21,6 +21,12 @@ commit to `lab/m649-combined`: that one builds another package.
 change; `lab-look.ps1` decides. The job is red if the notice was not there from
 before the first change until «LISTO», over a browser in full screen.
 
+The rehearsal runs apart from the steps of GitHub, for 13 minutes at most. About
+once a minute a step sends the evidence away (`visit-<road>-<turn>-NN`), with
+`machine.txt`: memory, processes, network and the runner every five seconds. If
+the machine dies, the last copy says where. A machine whose antivirus does not
+turn on in four minutes is not an answer, and another one takes over.
+
 | In the lab | In a shop |
 |---|---|
 | SSH to the same machine, as another administrator, without a desktop | SSH over the private network |

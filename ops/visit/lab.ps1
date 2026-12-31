@@ -4,7 +4,7 @@
 # prints. The package is the approved one, by its hashes. Nothing is built.
 param(
     [Parameter(Mandatory)][string]$Candidate, [Parameter(Mandatory)][string]$Legacy,
-    [Parameter(Mandatory)][ValidateSet('completa', 'volver')][string]$Road
+    [Parameter(Mandatory)][ValidateSet('completa', 'volver', 'corte')][string]$Road
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -15,7 +15,7 @@ if (!$IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:LAB_ENVIRONMENT -cn
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $bash = 'C:\Program Files\Git\bin\bash.exe'
 $work = (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'visita')).FullName
-$keep = (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'evidence')).FullName
+$keep = (New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'evidence')).FullName
 $support = 'SoporteLab'
 $far = "C:\Users\$support"
 $notProved = [Collections.Generic.List[string]]::new()
@@ -75,20 +75,44 @@ function Set-Shop {
     Check (@(Get-Desktop).Count -eq 1 -and $env:USERNAME -ne $support) "$env:USERNAME is signed in, with one desktop, in session $(@(Get-Desktop)[0].SessionId)"
 }
 # Hosted machines come with the antivirus turned off and the whole disk excluded.
-function Set-Antivirus {
-    # On 31 Dec one machine answered at once and the other said «Provider load failure».
-    foreach ($turn in 1..6) { try { Start-Service WinDefend -ErrorAction Stop; [void](Get-MpPreference -ErrorAction Stop); break } catch { Say "antivirus, turn $turn`: $($_.Exception.Message)"; Start-Sleep -Seconds 10 } }
-    Remove-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Advanced Threat Protection' -Name ForceDefenderPassiveMode -ErrorAction SilentlyContinue
+# Updating its signatures restarts it: on 31 Dec one question in that second
+# answered «Provider load failure», the lab gave up there and called it off.
+function Get-Guard {
     try {
-        $now = Get-MpPreference
+        $now = Get-MpComputerStatus -ErrorAction Stop
+        [pscustomobject]@{ On = $now.RealTimeProtectionEnabled -and $now.AMRunningMode -eq 'Normal' -and $now.AntivirusSignatureAge -le 7
+            Text = "mode=$($now.AMRunningMode) real time=$($now.RealTimeProtectionEnabled) signatures=$($now.AntivirusSignatureAge) days" }
+    } catch { [pscustomobject]@{ On = $false; Text = $_.Exception.Message.Trim() } }
+}
+function Invoke-Guard([string]$Name, [scriptblock]$Do) {
+    foreach ($turn in 1..8) { try { [void](& $Do); return } catch { Say "antivirus, $Name, turn $turn`: $($_.Exception.Message.Trim())"; Start-Sleep -Seconds 5 } }
+}
+function Set-Antivirus {
+    Remove-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Advanced Threat Protection' -Name ForceDefenderPassiveMode -ErrorAction SilentlyContinue
+    # GitHub's own programs stay out of its reach: losing them loses the machine.
+    $theirs = @(Get-Process | Where-Object { $_.ProcessName -match '^Runner\.|hosted-compute|provisioner' -and $_.Path } | ForEach-Object { Split-Path $_.Path } | Sort-Object -Unique)
+    Say "left alone: $($theirs -join ', ')"
+    if ($theirs.Count) { Invoke-Guard 'runner' { Add-MpPreference -ExclusionPath $theirs -ErrorAction Stop } }
+    $turnOn = { Set-MpPreference -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -DisableIOAVProtection $false -DisableScriptScanning $false -DisableArchiveScanning $false -DisableBlockAtFirstSeen $false -ErrorAction Stop }
+    Invoke-Guard 'settings' $turnOn
+    Invoke-Guard 'exclusions' {
+        $now = Get-MpPreference -ErrorAction Stop
         foreach ($kind in 'ExclusionPath', 'ExclusionProcess', 'ExclusionExtension') {
-            $list = @($now.$kind | Where-Object { $_ }); if ($list.Count) { $ask = @{ $kind = $list }; Remove-MpPreference @ask }
+            $list = @($now.$kind | Where-Object { $_ -and $_ -notin $theirs }); if ($list.Count) { $ask = @{ $kind = $list }; Remove-MpPreference @ask -ErrorAction Stop }
         }
-        Set-MpPreference -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -DisableIOAVProtection $false -DisableScriptScanning $false -DisableArchiveScanning $false -DisableBlockAtFirstSeen $false
-        try { Update-MpSignature } catch { Say "signatures: $($_.Exception.Message)" }
-        foreach ($i in 1..30) { $state = Get-MpComputerStatus; if ($state.RealTimeProtectionEnabled -and $state.AMRunningMode -eq 'Normal') { break }; Start-Sleep -Seconds 2 }
-        Say "antivirus: mode=$($state.AMRunningMode) real time=$($state.RealTimeProtectionEnabled) signatures=$($state.AntivirusSignatureAge) days, excluded=$(@((Get-MpPreference).ExclusionPath | Where-Object { $_ }).Count)"
-    } catch { Say "antivirus: $($_.Exception.Message)" }
+    }
+    try { Update-MpSignature -ErrorAction Stop } catch { Say "signatures: $($_.Exception.Message.Trim())" }
+    # On, and still on fifteen seconds later.
+    $until = [datetime]::Now.AddMinutes(4); $good = 0; $said = ''; $turn = 0
+    while ([datetime]::Now -lt $until) {
+        $guard = Get-Guard; $turn++
+        if ($guard.Text -ne $said) { $said = $guard.Text; Say "antivirus: $said" }
+        if ($guard.On) { $good++ } else { $good = 0 }
+        if ($good -ge 4) { return $true }
+        if (!$guard.On -and $turn % 6 -eq 0) { try { Start-Service WinDefend -ErrorAction Stop; [void](& $turnOn) } catch { Say "antivirus, again: $($_.Exception.Message.Trim())" } }
+        Start-Sleep -Seconds 5
+    }
+    $false
 }
 
 # ---- the remote session ---------------------------------------------------------
@@ -152,7 +176,7 @@ function Set-Visit {
     $env:VISITA_TOOLS = "$work\tools".Replace('\', '/')
     $env:VISITA_REGISTRO = "$keep\registro".Replace('\', '/')
 }
-$cd = "cd '$($work.Replace('\', '/'))' && bash ./visita.sh"
+$cd = "cd '$($work.Replace('\', '/'))' && timeout -k 10 600 bash ./visita.sh"
 $said = ''
 function Step([string]$What, [int]$Expected = 0) {
     Say "================ visita.sh $What"
@@ -180,6 +204,48 @@ function Test-Papers([int]$Count, [string]$Name) {
     $papers = @(Get-Papers); $papers | ForEach-Object { Write-Host "    paper $_" }
     Check ($papers.Count -eq $Count -and !@($papers | Where-Object { $_ -notlike '*|CAJA|*' }).Count) "$Name`: $($papers.Count) papers, only in CAJA"
     Check (!@($papers | Where-Object { $_ -like '*|False|*' }).Count) "$Name`: NO PREPARAR on every paper that could be read ($(@($papers | Where-Object { $_ -like '*|True|*' }).Count))"
+}
+
+# This side dies. Only what this rehearsal started: the programs of Git for
+# Windows that are younger than the step.
+function Stop-Near($Timer) {
+    $since = [datetime]::Now - $Timer.Elapsed
+    Get-CimInstance Win32_Process | Where-Object { $_.Name -in 'bash.exe', 'ssh.exe', 'tee.exe', 'timeout.exe' -and $_.ExecutablePath -like 'C:\Program Files\Git\*' -and $_.CreationDate -ge $since.AddSeconds(-1) } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+
+# ---- the till freezes in the middle of the way back, and somebody restarts it --------
+function Invoke-Freeze {
+    Say '================ visita.sh volver (everything will die in the middle)'
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    [void](Start-Process $bash -ArgumentList "--login -c `"$cd volver > '$("$keep\volver-1.txt".Replace('\', '/'))' 2>&1`"" -PassThru -WindowStyle Hidden)
+    while ($timer.Elapsed.TotalSeconds -lt 240 -and (Phase) -notin 'returning', 'returned') { Start-Sleep -Milliseconds 100 }
+    $during = Phase
+    Start-Sleep -Milliseconds 700
+    Get-ScheduledTask -TaskName 'GourmelyPrint Setup' -ErrorAction SilentlyContinue | Disable-ScheduledTask | Out-Null
+    Get-CimInstance Win32_Process | Where-Object { $_.Name -in 'msiexec.exe', 'print-bridge.exe' -or ($_.Name -eq 'powershell.exe' -and $_.CommandLine -match 'setup\.ps1|aviso\.ps1|visita\.ps1') } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Stop-Near $timer
+    Say "everything died during '$during' after $([int]$timer.Elapsed.TotalSeconds) s: registered [$(@(Kinds) -join ', ')], service [$([bool](Service))], file [$([IO.File]::Exists($exe))]"
+    Check ($during -eq 'returning') 'it died in the middle of the way back'
+    # The worst for the notice: nobody left to take it away, and no orders to read.
+    # It covers the till, so it has to leave by itself.
+    Remove-Item 'C:\Program Files\GourmelyPrint Visita\estado.txt' -Force
+    $alone = [Diagnostics.Stopwatch]::StartNew()
+    $signs = { @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*GourmelyPrint Visita\cartel.ps1*' }).Count }
+    while ($alone.Elapsed.TotalSeconds -lt 60 -and (& $signs)) { Start-Sleep -Milliseconds 500 }
+    Check (!(& $signs)) "the notice left the till by itself after $([int]$alone.Elapsed.TotalSeconds) s"
+    # What Windows does when it starts and that person signs in.
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    if (Service) { try { Start-Service GourmelyPrint -ErrorAction Stop } catch { Say "the service did not start: $($_.Exception.Message)" } }
+    if ((Test-RunEntry) -and [IO.File]::Exists($exe)) { [void](Start-Process $exe -PassThru) }
+    if (Get-ScheduledTask -TaskName 'GourmelyPrint Setup' -ErrorAction SilentlyContinue) { Enable-ScheduledTask -TaskName 'GourmelyPrint Setup' | Out-Null; Start-ScheduledTask -TaskName 'GourmelyPrint Setup' }
+    $who = ''
+    while ($clock.Elapsed.TotalSeconds -lt 240) { $who = Get-Who; if ($who) { break }; Start-Sleep -Milliseconds 700 }
+    Say "somebody prints after $([int]$clock.Elapsed.TotalSeconds) s: '$who'"
+    while ($clock.Elapsed.TotalSeconds -lt 300 -and ((Phase) -ne 'returned' -or (Get-ScheduledTask -TaskName 'GourmelyPrint Setup' -ErrorAction SilentlyContinue))) { Start-Sleep -Seconds 1 }
+    Say "ended by itself after $([int]$clock.Elapsed.TotalSeconds) s: phase '$(Phase)', prints '$(Get-Who)'"
+    Check ((Phase) -eq 'returned' -and (Get-Who) -eq 'old') 'the restart leaves 0.1.9 printing, without anybody asking'
 }
 
 # ---- instalar, with everything that went wrong before ----------------------------------
@@ -211,7 +277,7 @@ function Install-WithCuts {
     Check ($task -like 'Running*' -or (Phase) -eq 'done') 'the work goes on without the connection'
     Start-Service sshd
     foreach ($i in 1..40) { if ($near.HasExited -or (Select-String -Path $first -Pattern 'volvi. la conexi|VOLVI|SEGUIR' -Quiet)) { break }; Start-Sleep -Milliseconds 500 }
-    Get-CimInstance Win32_Process | Where-Object { $_.Name -in 'bash.exe', 'ssh.exe', 'tee.exe', 'timeout.exe' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Stop-Near $timer
     Get-Content $first -Encoding utf8 | ForEach-Object { Write-Host "  $_" }
     Check ([bool](Select-String -Path $first -Pattern 'digo 255' -Quiet)) 'this side saw that the connection was lost, and did not stop'
     Check ($during -in 'installing', 'checking') "the cut was in the middle [$during]"
@@ -221,12 +287,13 @@ function Install-WithCuts {
 }
 
 # ---------------------------------------------------------------------------------------
+if (!(Set-Antivirus)) { Say 'THIS MACHINE CANNOT BE USED: its antivirus does not turn on'; if (!$server.HasExited) { $server.Kill() }; exit 3 }
+$closed = $null
 try {
     Set-Shop
     Set-Remote
     Set-Leftovers
     Set-Visit
-    Set-Antivirus
     foreach ($key in 'Component Based Servicing\RebootPending', 'WindowsUpdate\Auto Update\RebootRequired') {
         Remove-Item "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\$key" -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -234,7 +301,7 @@ try {
     Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -Name AutoRestartShell -Value 0
     Start-Printer
     Step-Look
-    if ($Road -eq 'completa') { Check (!$notProved.Count) 'the antivirus of Windows is on' }
+    Check (!$notProved.Count) 'the antivirus of Windows is on'
     Start-Camera
     Step 'copiar'
     Step 'antivirus'
@@ -265,7 +332,7 @@ try {
         net.exe stop spooler /y | Out-Host
         Stop-Remote
         # Windows can open the desktop again by itself.
-        $closed = Start-Process $shell -ArgumentList '-NoProfile -Command "while ($true) { Get-Process explorer -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1 }"' -PassThru -WindowStyle Hidden
+        $closed = Start-Process $shell -ArgumentList '-NoProfile -Command "foreach ($i in 1..240) { Get-Process explorer -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1 }"' -PassThru -WindowStyle Hidden
         foreach ($i in 1..20) { if (!@(Get-Desktop).Count -and !@(Programs).Count) { break }; Start-Sleep -Milliseconds 500 }
         Check (!@(Get-Desktop).Count -and !@(Programs).Count) 'nobody is signed in and nothing prints'
         [void](Start-Process $shell -ArgumentList '-NoProfile -Command "Start-Sleep 15; Start-Service Spooler; Start-Service GourmelyPrint; Start-Service sshd"' -PassThru -WindowStyle Hidden)
@@ -293,6 +360,18 @@ try {
         }
         Stop-Printer
         Assert-New 'after the visit'
+    } elseif ($Road -eq 'corte') {
+        Invoke-Freeze
+        Step 'volver'
+        Test-Said 'bien  versión: 0\.1\.9' 'asked again, it says that 0.1.9 is there'
+        Step 'papel-regreso'
+        Test-Papers 1 'after the freeze'
+        Step 'papel-regreso si'
+        Step 'limpiar'
+        Step 'limpiar borrar'
+        Check (!(Test-Path 'C:\Program Files\GourmelyPrint Visita')) 'nothing of the notice is left'
+        Stop-Printer
+        Assert-Old 'after the freeze'
     } else {
         # One night an antivirus takes the new program away, with nobody there.
         Stop-Service GourmelyPrint -Force
@@ -320,13 +399,14 @@ try {
     Say "FAILED: $($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))"
     try { Show-Log } catch { Say "no state: $($_.Exception.Message)" }
     foreach ($file in Get-ChildItem "$far\visita\corridas" -File -ErrorAction SilentlyContinue | Where-Object Extension -ne '.papel') { Show-File $file.FullName 40 }
-    foreach ($file in "$keep\server.log", "$keep\server.err", "$keep\papers.txt", "$keep\instalar-1.txt") { Show-File $file 40 }
+    foreach ($file in "$keep\server.log", "$keep\server.err", "$keep\papers.txt", "$keep\instalar-1.txt", "$keep\volver-1.txt") { Show-File $file 40 }
     Get-ScheduledTask | Where-Object TaskName -like 'VisitaAlex*' | ForEach-Object { Say "task $($_.TaskName) $($_.State) last=$((Get-ScheduledTaskInfo $_).LastTaskResult)" }
     Get-WinEvent -LogName 'OpenSSH/Operational' -MaxEvents 15 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  ssh $($_.TimeCreated.ToString('HH:mm:ss')) $($_.Message)" }
     throw
 } finally {
     $times | ForEach-Object { Say "time  $_" }
     $notProved | ForEach-Object { Say "NOT PROVED HERE  $_" }
+    if ($closed -and !$closed.HasExited) { $closed.Kill() }
     try { Stop-Camera } catch { Say 'the camera did not stop' }
     try { Stop-Printer } catch { Say 'the printer did not stop' }
     if (!$server.HasExited) { $server.Kill() }

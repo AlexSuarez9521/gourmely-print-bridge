@@ -11,7 +11,7 @@
 # Código: 0 seguir, 1 parar, 3 allá sigue trabajando (pedir otra vez el mismo paso), 10 quedó el programa de antes.
 set -uo pipefail
 V=$(cd "$(dirname "$0")" && pwd); O=${VISITA_TOOLS:-$V/../tools-2026-12-30}
-R=${VISITA_REGISTRO:-$V/registro}; PAUSA=${VISITA_PAUSA:-5}; LIMITE=${VISITA_LIMITE:-1200}
+R=${VISITA_REGISTRO:-$V/registro}; PAUSA=${VISITA_PAUSA:-5}; LIMITE=${VISITA_LIMITE:-1200}; CONGELADO=${VISITA_CONGELADO:-300}
 export TMPDIR=${TMPDIR:-/tmp}
 . "$V/tienda.env" || exit 2; : "$EQUIPO $USUARIO $RV $VIEJO"; export EQUIPO
 NUEVO=FCEFDF95EC932FB805B4F4EDDF969CDB5227177246299C60C298E04B68423F17
@@ -81,6 +81,11 @@ equipo() {
 
 # ---- trabajo largo, allá -----------------------------------------------------
 # Deja en COD el código de salida, en FASE cómo quedó, y no corta el trabajo.
+congelado() {
+  ve "lleva $((CONGELADO / 60)) minutos sin contestar"
+  di "¿Se mueve el mouse y cambia la hora en la pantalla? Si no, deja oprimido el botón de encendido hasta que se apague, préndelo y entra con la clave de siempre."
+  ve "si sí se mueve, es solo la conexión: allá sigue. Guía: «Si el computador se congela»"
+}
 visto_aviso=''
 largo() {
   local n; n=$1-$(hoy); local otra=''; [ "$MAS" = otra ] && otra='-Otra'; [ "$MAS" = sin-aviso ] && otra='-Otra -SinAviso'
@@ -88,10 +93,10 @@ largo() {
     remoto 30 "-Haz seguir -Nombre $n" && [ "$(val CORRE)" != nunca ] || { ve "allá dijo: $(printf '%s' "$OUT" | tail -2) (código $RC)"; parar "no se pudo empezar. No cambió nada. Pide otra vez el mismo paso."; }
   fi
   case $(val YA) in empezo|corre) ve "ya estaba en marcha: solo se mira";; termino) ve "ya había terminado: este es el resultado";; esac
-  local t0 visto='' perdida=0 f; t0=$(date +%s)
+  local t0 visto='' perdida=0 f avisado=0; t0=$(date +%s); local lejos=$t0
   while :; do
     if remoto 40 "-Haz seguir -Nombre $n"; then
-      [ $perdida = 1 ] && ve "volvió la conexión"; perdida=0
+      [ $perdida = 1 ] && ve "volvió la conexión"; perdida=0; lejos=$(date +%s)
       f=$(texto BITACORA | tail -1 | cut -c12-110); FASE=$(val FASE)
       [ -z "$visto_aviso" ] && [ -n "$(val AVISO)" ] && { visto_aviso=1; ve "bien  el aviso ya está en $(val AVISO_PANTALLAS) pantallas, encima de todo"; }
       [ -n "$f" ] && [ "$f" != "$visto" ] && { ve "va en: $f"; visto=$f; }
@@ -106,6 +111,7 @@ largo() {
       esac
       if [ "$ts" = 0 ]; then case "$c$FASE" in terminodone) COD=0; return;; terminoreturned) COD=10; return;; esac; fi
     elif [ $perdida = 0 ]; then perdida=1; ve "sin conexión (código $RC). Allá sigue solo; se vuelve a intentar"; fi
+    if [ $avisado = 0 ] && [ $(( $(date +%s) - lejos )) -ge "$CONGELADO" ]; then avisado=1; congelado; fi
     if [ $(( $(date +%s) - t0 )) -ge "$LIMITE" ]; then echo "SIGUE TRABAJANDO: no toquen nada. Pide otra vez «visita.sh $PASO»."; fin 3; fi
     sleep "$PAUSA"
   done
@@ -253,8 +259,12 @@ papel-2)
   papel "DESPUES-DE-PRENDER" "cuando hayan entrado, visita.sh comprobar";;
 volver)
   di "Voy a dejar el programa de antes; no apaguen nada hasta que yo les diga."
-  for i in $(seq 1 60); do estado && break; [ "$i" = 1 ] && ve "sin conexión; se vuelve a intentar"; sleep "$PAUSA"; done
-  completo || parar "el computador no contesta. Que lo prendan y entren con la clave; luego otra vez «visita.sh volver»."
+  t0=$(date +%s); avisado=0
+  until remoto 40 "-Haz estado"; do
+    [ $avisado = 0 ] && ve "sin conexión; se vuelve a intentar"; avisado=1
+    [ $(( $(date +%s) - t0 )) -ge "$CONGELADO" ] && { congelado; parar "cuando hayan entrado con la clave, otra vez «visita.sh volver»."; }
+    sleep "$PAUSA"
+  done
   if [ "$(val SERVICIO)" = "" ] && [ "$(val VIEJOS)" = 1 ]; then ve "ya está el programa de antes, $(val VERSION)"
   else
     for i in $(seq 1 120); do [ "$(num "$(val ESCRITORIOS)")" -ge 1 ] && [ -n "$(val ESCRITORIOS)" ] && break

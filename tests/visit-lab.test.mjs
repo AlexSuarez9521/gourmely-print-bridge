@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, appendFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -9,9 +11,16 @@ const read = name => readFileSync(new URL(name, root), 'utf8').replace(/\r\n/g, 
 
 test('the rehearsal of the visit builds, signs and publishes nothing', () => {
   const yaml = read('.github/workflows/visit-lab.yml');
-  assert.match(yaml, /on:\n  push:\n    branches: \[lab\/m649-visit\]\n\npermissions:\n  contents: read\n(?:  #.*\n)?  actions: read\n\njobs:/);
-  assert.doesNotMatch(yaml, /secrets\.|^\s+environment:|: write|cargo|npm |rust-toolchain|release/im);
-  assert.equal(yaml.match(/run-id: 52928447506/g).length, 2);
+  const road = read('.github/workflows/visit-road.yml');
+  assert.match(yaml, /on:\n  push:\n    branches: \[lab\/m649-visit\]\n\npermissions:\n  contents: read\n  actions: read\n\njobs:/);
+  assert.match(road, /on:\n  workflow_call:\n/);
+  assert.doesNotMatch(road, /\n  (push|schedule|workflow_dispatch|pull_request):/);
+  for (const text of [yaml, road, read('.github/actions/visit-look/action.yml')]) assert.doesNotMatch(text, /secrets[.:]|^\s+environment:|: write|cargo|npm |rust-toolchain|release/im);
+  assert.equal(road.match(/run-id: 52928447506/g).length, 2);
+  // Every machine leaves what it saw about once a minute, and has a limit.
+  assert.equal(new Set(road.match(/name: visit-.*-\d\d$/gm)).size, 17);
+  assert.match(road, /timeout-minutes: 25/);
+  assert.match(read('ops/visit/lab-run.ps1'), /WaitForExit\(13 \* 60000\)/);
   for (const name of ['service-msi.yml', 'release.yml']) assert.doesNotMatch(read(`.github/workflows/${name}`), /m649-visit|ops\/visit/);
   const lab = read('ops/visit/lab.ps1');
   assert.match(lab, /GITHUB_REF -cne 'refs\/heads\/lab\/m649-visit'/);
@@ -56,6 +65,34 @@ test('the look at the screen is red whenever the notice was not there', { skip: 
   // The same colours in the notice and in the look.
   const sign = read('ops/visit/remoto/cartel.ps1');
   for (const colour of ['2b1b12', 'e0912f', '4f9d69']) { assert.ok(sign.includes(`#${colour}`)); assert.ok(read('ops/visit/lab-look.ps1').includes(colour)); }
+});
+
+test('each look shows only what is new and copies the evidence; the end has three answers', { skip: spawnSync('pwsh', ['-v']).error && 'no PowerShell' }, () => {
+  const work = mkdtempSync(join(tmpdir(), 'look-'));
+  mkdirSync(join(work, 'evidence', 'registro'), { recursive: true });
+  const env = { ...process.env, RUNNER_TEMP: work, GITHUB_ENV: join(work, 'env'), GITHUB_OUTPUT: join(work, 'out') };
+  const run = (file, ...args) => spawnSync('pwsh', ['-NoProfile', '-File', fileURLToPath(new URL(`ops/visit/${file}`, root)), ...args], { encoding: 'utf8', env });
+  const log = join(work, 'evidence', 'lab.log');
+  assert.equal(run('lab-follow.ps1', '-Seconds', '1').status, 0);
+  writeFileSync(log, 'uno «sí»\ndos\nmedia lí');
+  writeFileSync(join(work, 'evidence', 'registro', 'visita.log'), 'x');
+  const first = run('lab-follow.ps1', '-Seconds', '1');
+  assert.match(first.stdout, /uno «sí»\r?\ndos/);
+  assert.doesNotMatch(first.stdout, /media/);
+  assert.ok(existsSync(join(work, 'look', 'registro', 'visita.log')));
+  assert.ok(!existsSync(env.GITHUB_ENV));
+  appendFileSync(log, 'nea\n');
+  writeFileSync(join(work, 'evidence', 'exit.txt'), '0');
+  const last = run('lab-follow.ps1', '-Seconds', '30');
+  assert.match(last.stdout, /media línea/);
+  assert.doesNotMatch(last.stdout, /dos/);
+  assert.match(readFileSync(env.GITHUB_ENV, 'utf8'), /VISIT_ENDED=true/);
+  for (const [code, status, usable] of [['0', 0, 'true'], ['3', 0, 'false'], ['1', 1, 'true'], ['90', 1, 'true']]) {
+    writeFileSync(join(work, 'evidence', 'exit.txt'), code);
+    writeFileSync(env.GITHUB_OUTPUT, '');
+    assert.equal(run('lab-result.ps1').status, status, code);
+    assert.match(readFileSync(env.GITHUB_OUTPUT, 'utf8'), new RegExp(`usable=${usable}`), code);
+  }
 });
 
 test('the stand-in server speaks like the real one and gives one paper back', async () => {

@@ -1,0 +1,148 @@
+# One road of the visit on one machine. Called only by visit-lab.yml.
+name: Visit rehearsal, one road
+on:
+  workflow_call:
+    inputs:
+      road:
+        required: true
+        type: string
+      turn:
+        required: true
+        type: string
+    outputs:
+      usable:
+        description: false when the machine could not turn its antivirus on
+        value: ${{ jobs.visit.outputs.usable }}
+
+permissions:
+  contents: read
+  # Only to download what the approved run left.
+  actions: read
+
+jobs:
+  visit:
+    if: github.repository == 'AlexSuarez9521/gourmely-print-bridge'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    outputs:
+      usable: ${{ steps.result.outputs.usable }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      # Run 52928447506, commit 5641c6f. The script compares every hash.
+      - uses: actions/download-artifact@v5
+        with:
+          name: definitive-candidate
+          path: candidate
+          run-id: 52928447506
+          github-token: ${{ github.token }}
+      # The 0.1.9 of the same run. GitHub deletes it on 2 January 2027.
+      - uses: actions/download-artifact@v5
+        with:
+          name: lab-packages
+          path: input
+          run-id: 52928447506
+          github-token: ${{ github.token }}
+      - name: Start the same steps as in the shop, with 13 minutes to end
+        shell: pwsh
+        timeout-minutes: 2
+        env:
+          LAB_ENVIRONMENT: ${{ runner.environment }}
+        run: ./ops/visit/lab-run.ps1 -Candidate (Resolve-Path candidate).Path -Legacy (Resolve-Path input/legacy.msi).Path -Road '${{ inputs.road }}'
+      # Every look sends the evidence away. A machine that dies loses a minute.
+      - uses: ./.github/actions/visit-look
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          name: visit-${{ inputs.road }}-${{ inputs.turn }}-01
+      - uses: ./.github/actions/visit-look
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          name: visit-${{ inputs.road }}-${{ inputs.turn }}-02
+      - uses: ./.github/actions/visit-look
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          name: visit-${{ inputs.road }}-${{ inputs.turn }}-03
+      - uses: ./.github/actions/visit-look
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          name: visit-${{ inputs.road }}-${{ inputs.turn }}-04
+      - uses: ./.github/actions/visit-look
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          name: visit-${{ inputs.road }}-${{ inputs.turn }}-05
+      - uses: ./.github/actions/visit-look
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          name: visit-${{ inputs.road }}-${{ inputs.turn }}-06
+      - uses: ./.github/actions/visit-look
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          name: visit-${{ inputs.road }}-${{ inputs.turn }}-07
+      - uses: ./.github/actions/visit-look
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          name: visit-${{ inputs.road }}-${{ inputs.turn }}-08
+      - uses: ./.github/actions/visit-look
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          name: visit-${{ inputs.road }}-${{ inputs.turn }}-09
+      - uses: ./.github/actions/visit-look
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          name: visit-${{ inputs.road }}-${{ inputs.turn }}-10
+      - uses: ./.github/actions/visit-look
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          name: visit-${{ inputs.road }}-${{ inputs.turn }}-11
+      - uses: ./.github/actions/visit-look
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          name: visit-${{ inputs.road }}-${{ inputs.turn }}-12
+      - uses: ./.github/actions/visit-look
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          name: visit-${{ inputs.road }}-${{ inputs.turn }}-13
+      - uses: ./.github/actions/visit-look
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          name: visit-${{ inputs.road }}-${{ inputs.turn }}-14
+      - uses: ./.github/actions/visit-look
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          name: visit-${{ inputs.road }}-${{ inputs.turn }}-15
+      - uses: ./.github/actions/visit-look
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          name: visit-${{ inputs.road }}-${{ inputs.turn }}-16
+      - uses: ./.github/actions/visit-look
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          name: visit-${{ inputs.road }}-${{ inputs.turn }}-17
+      - name: How it ended
+        id: result
+        if: always()
+        shell: pwsh
+        timeout-minutes: 2
+        run: ./ops/visit/lab-result.ps1
