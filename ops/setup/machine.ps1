@@ -623,7 +623,9 @@ function Restore-OldStart {
     if ([IO.File]::Exists($list)) {
         foreach ($entry in @([IO.File]::ReadAllText($list) | ConvertFrom-Json | ForEach-Object { $_ })) {
             if ($entry.Path -notmatch 'HKEY_USERS\\(S-1-5-21-[\d-]+)\\') {
-                Try-Step 'start-machine' { Set-ItemProperty -LiteralPath $entry.Path -Name $entry.Name -Value $entry.Value }
+                Try-Step 'start-machine' {
+                    if (!(Test-Path -LiteralPath $entry.Path)) { [void](New-Item -Path $entry.Path -Force) }
+                    Set-ItemProperty -LiteralPath $entry.Path -Name $entry.Name -Value $entry.Value }
                 continue
             }
             $sid = $Matches[1]
