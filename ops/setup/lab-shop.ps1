@@ -151,8 +151,12 @@ function New-Shop([string]$Package, [switch]$Unpaired) {
     [void](Register-ScheduledTask -TaskName 'GourmelyPrint Bridge' -Action $action -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $sid))
     $script:before = @{ exe = (Get-FileHash $exe).Hash; config = (Get-FileHash $config).Hash }
     [void](Start-Process $exe -PassThru)
-    foreach ($i in 1..120) { if (Get-NetTCPConnection -State Listen -LocalPort 8181 -ErrorAction SilentlyContinue) { Set-Quiet; return }; Start-Sleep -Milliseconds 500 }
-    throw 'The previous program does not listen'
+    $listening = $false
+    foreach ($i in 1..120) { if (Get-NetTCPConnection -State Listen -LocalPort 8181 -ErrorAction SilentlyContinue) { $listening = $true; break }; Start-Sleep -Milliseconds 500 }
+    if (!$listening) { throw 'The previous program does not listen' }
+    $ticket = Test-Ticket
+    if ($ticket -ne 'one ticket') { throw "THE LAB IS WRONG, or this version does not print here: untouched previous program, $ticket" }
+    Set-Quiet
 }
 # The last ticket was two minutes ago.
 function Set-Quiet {
@@ -202,30 +206,51 @@ function Get-Who {
     if (@($who) -contains 'old' -and $second -gt 0) { $who = @($who) + 'old' }
     @($who) -join '+'
 }
-# And the proof: one ticket handed to Windows, once. The queue is paused, so
-# nothing leaves the computer.
+# And the proof: one ticket handed to Windows, once. The queue is paused and its
+# port is a closed one of this computer, so the job stays there to be counted.
+# Not the port FILE:, where Windows drops the job at once, paused or not: the
+# fourth run counted zero tickets of programs that were printing.
 . "$PSScriptRoot/../trial/channel.ps1"
 function New-Queue {
     if (Get-Printer -Name CAJA -ErrorAction SilentlyContinue) { return }
     $driver = 'Generic / Text Only'
     if (!(Get-PrinterDriver -Name $driver -ErrorAction SilentlyContinue)) { Add-PrinterDriver -Name $driver }
-    Add-Printer -Name CAJA -DriverName $driver -PortName 'FILE:'
+    Add-PrinterPort -Name 'Lab-Closed' -PrinterHostAddress 127.0.0.1 -PortNumber 9
+    Add-Printer -Name CAJA -DriverName $driver -PortName 'Lab-Closed'
     $target = Get-CimInstance Win32_Printer -Filter "Name='CAJA'"
     if ((Invoke-CimMethod -InputObject $target -MethodName Pause).ReturnValue -ne 0) { throw 'The queue is not paused' }
 }
+# How many jobs did this leave? Waits for the first one, and then a moment more
+# for a second one that should not exist. Leaves the queue empty.
+function Measure-Jobs([scriptblock]$Action) {
+    if (@(Get-PrintJob -PrinterName CAJA).Count) { throw 'The queue was not empty' }
+    $said = & $Action
+    foreach ($i in 1..20) { if (@(Get-PrintJob -PrinterName CAJA).Count) { break }; Start-Sleep -Milliseconds 500 }
+    Start-Sleep -Milliseconds 1500
+    $jobs = @(Get-PrintJob -PrinterName CAJA)
+    foreach ($job in $jobs) { Remove-PrintJob -PrinterName CAJA -ID $job.Id }
+    foreach ($i in 1..20) { if (!@(Get-PrintJob -PrinterName CAJA).Count) { break }; Start-Sleep -Milliseconds 250 }
+    [pscustomobject]@{ Said = $said; Jobs = $jobs.Count; Bytes = ($jobs | Measure-Object Size -Sum).Sum }
+}
 function Test-Ticket {
-    $jobs = @(Get-PrintJob -PrinterName CAJA).Count
     try {
-        Initialize-TrialChannel
-        $wire = New-TrialTransport
-        try { $said = $wire.Exchange('/print', 1, [guid]::NewGuid()) } finally { $wire.Dispose() }
+        $seen = Measure-Jobs {
+            Initialize-TrialChannel
+            $wire = New-TrialTransport
+            try { $wire.Exchange('/print', 1, [guid]::NewGuid()) } finally { $wire.Dispose() }
+        }
     } catch { return "no ticket: $($_.Exception.Message)" }
-    $new = @(Get-PrintJob -PrinterName CAJA).Count - $jobs
-    Get-PrintJob -PrinterName CAJA | Remove-PrintJob
     Set-Quiet
-    if ($said -eq $true -and $new -eq 1) { 'one ticket' } else { "answer=$said tickets=$new" }
+    if ($seen.Said -eq $true -and $seen.Jobs -eq 1) { 'one ticket' } else { "answer=$($seen.Said) tickets=$($seen.Jobs)" }
 }
 New-Queue
+# Is the counter itself right? First with Windows' own printing, and later, in
+# New-Shop, with a 0.1.9 that nobody has touched.
+foreach ($i in 1..3) {
+    $own = Measure-Jobs { 'counter' | Out-Printer -Name CAJA }
+    if ($own.Jobs -ne 1) { throw "THE LAB IS WRONG: it counts $($own.Jobs) jobs for one document of Windows" }
+}
+Say 'the counter sees one job for one document, three times'
 # The cashier's desktop, so that «is she signed in?» has a real answer.
 if (!(Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer; Start-Sleep -Seconds 5 }
 Say "desktop session: explorer=$(@(Get-Process explorer -ErrorAction SilentlyContinue).Count) session=$((Get-Process -Id $PID).SessionId)"
