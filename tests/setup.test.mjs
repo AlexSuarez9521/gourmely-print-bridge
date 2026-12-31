@@ -29,6 +29,34 @@ test('every script parses, and Windows PowerShell 5.1 reads its accents', () => 
   assert.equal(run.status, 0, run.stderr);
 });
 
+test('the installer does not depend on who starts it, and checks every command before any change', () => {
+  // Nothing but built-in commands may come before the module folders are set.
+  const setup = read('ops/setup/setup.ps1');
+  assert.match(setup, /Set-StrictMode -Version 2\.0\n#[^\n]*\nif \(\$env:SystemRoot\) { \$env:PSModulePath = /);
+  const before = setup.split('. "$PSScriptRoot\\machine.ps1"')[0].replace(/^\s*#.*$/gm, '');
+  assert.deepEqual([...new Set(before.match(/\b(?:Get|Set|New|Test|Join|Split|Convert\w*|Copy|Remove|Start|Write|Assert)-\w+/g))].sort(), ['Set-StrictMode', 'Start-Process', 'Write-Host']);
+  for (const name of ['setup', 'machine', 'aviso']) assert.match(read(`ops/setup/${name}.ps1`), /\$env:PSModulePath = "\$env:SystemRoot\\System32\\WindowsPowerShell/, name);
+  assert.match(setup, /machine\.ps1"\nif \(!\$Resume -and !\$GoBack\) { Assert-Commands }\n/);
+  // The list is what the scripts really call, no more and no less.
+  const run = pwsh('-Command', `
+    $used = @{}; $own = @{}
+    foreach ($file in 'ops/setup/setup.ps1','ops/setup/flow.ps1','ops/setup/machine.ps1','ops/setup/aviso.ps1','ops/trial/history.ps1') {
+      $tree = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file), [ref]$null, [ref]$null)
+      foreach ($node in $tree.FindAll({ $true }, $true)) {
+        if ($node -is [Management.Automation.Language.FunctionDefinitionAst]) { $own[$node.Name] = 1 }
+        if ($node -is [Management.Automation.Language.CommandAst] -and $node.GetCommandName()) { $used[$node.GetCommandName()] = 1 }
+      }
+    }
+    . ./ops/setup/machine.ps1
+    $used['C:\\Windows\\System32\\msiexec.exe'] = 1; $used.Remove('Get-Command')
+    $difference = Compare-Object @($used.Keys | Where-Object { !$own[$_] } | Sort-Object) @($Commands | Sort-Object)
+    if ($difference) { throw ($difference | Out-String) }
+    function Get-Command($Name) { if ($Name -ne 'Get-Printer') { $true } }
+    try { Assert-Commands } catch { if ($_.Exception.Message -like '*Get-Printer*No se*') { exit 0 } }
+    throw 'a missing command was accepted'`);
+  assert.equal(run.status, 0, run.stderr);
+});
+
 test('a changed or missing file stops the installer', () => {
   const dir = mkdtempSync(join(tmpdir(), 'kit-'));
   writeFileSync(join(dir, 'fake.msi'), 'not a package');

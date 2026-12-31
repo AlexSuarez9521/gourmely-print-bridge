@@ -9,8 +9,8 @@
 [CmdletBinding()]param([switch]$Resume, [switch]$GoBack)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
-# Opened from PowerShell 7, this one would inherit its modules and find none.
-$env:PSModulePath = "$env:ProgramFiles\WindowsPowerShell\Modules;$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules"
+# The modules of this Windows, whoever opened it (see machine.ps1).
+if ($env:SystemRoot) { $env:PSModulePath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules;$env:ProgramFiles\WindowsPowerShell\Modules" }
 $options = @()
 if ($Resume) { $options += '-Resume' }
 if ($GoBack) { $options += '-GoBack' }
@@ -28,6 +28,7 @@ if (!$me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     exit $elevated.ExitCode
 }
 . "$PSScriptRoot\machine.ps1"
+if (!$Resume -and !$GoBack) { Assert-Commands }
 
 $installed = "$SetupRoot\setup.ps1"
 function Exit-With([int]$Code, [string]$Text) { Write-Host $Text; if ($lock) { $lock.Dispose() }; exit $Code }

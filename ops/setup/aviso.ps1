@@ -2,6 +2,8 @@
 # is signed in, reads one word from a file and always closes by itself.
 [CmdletBinding()]param([string]$Picture, [string]$Word = 'instalando')
 $ErrorActionPreference = 'Stop'
+# The modules of this Windows, whoever opened it (see machine.ps1).
+if ($env:SystemRoot) { $env:PSModulePath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules;$env:ProgramFiles\WindowsPowerShell\Modules" }
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $words = @{
     'instalando'  = @('NO APAGUEN ESTE COMPUTADOR', 'Estamos instalando el programa de impresión. Tarda unos cinco minutos.', 'Esta pantalla se cierra sola.')

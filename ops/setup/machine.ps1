@@ -1,5 +1,27 @@
 ﻿# What the installer does to Windows. Windows PowerShell 5.1, elevated.
 # Fixed paths only; nothing here comes from the network or from a user's file.
+
+# Whoever opens this one leaves it the list of module folders. The one of
+# PowerShell 7 hides the modules of Windows, and then not even Get-FileHash
+# exists. Always the folders of this Windows, whoever starts the installer.
+if ($env:SystemRoot) { $env:PSModulePath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules;$env:ProgramFiles\WindowsPowerShell\Modules" }
+# Everything that the installer calls, also on the way back. It is checked
+# before any change: a step that cannot run is not found halfway.
+$Commands = @'
+Add-Type ConvertFrom-Json ConvertTo-Json Copy-Item Export-ScheduledTask ForEach-Object Get-Acl Get-ChildItem Get-CimInstance Get-Date
+Get-FileHash Get-Item Get-ItemProperty Get-NetTCPConnection Get-Printer Get-Process Get-PSDrive Get-ScheduledTask Get-Variable
+Invoke-CimMethod Join-Path New-Item New-Object New-ScheduledTaskAction New-ScheduledTaskPrincipal New-ScheduledTaskSettingsSet
+New-ScheduledTaskTrigger New-TimeSpan Out-Null Register-ScheduledTask Remove-Item Remove-ItemProperty Set-Acl Set-ItemProperty
+Set-StrictMode Split-Path Start-Process Start-ScheduledTask Start-Service Start-Sleep Stop-Process Stop-Service Test-Path
+Unregister-ScheduledTask Where-Object Write-Host
+C:\Windows\System32\curl.exe C:\Windows\System32\msiexec.exe C:\Windows\System32\reg.exe C:\Windows\System32\sc.exe
+'@ -split '\s+' | Where-Object { $_ }
+function Assert-Commands {
+    foreach ($name in $Commands) {
+        if (!(Get-Command $name -ErrorAction SilentlyContinue)) { throw "A este Windows le falta «$name», que el instalador necesita. No se cambió nada. Escribe a soporte." }
+    }
+}
+
 $SetupRoot = 'C:\Program Files\GourmelyPrint Setup'
 $NoticeRoot = 'C:\Program Files\GourmelyPrint Aviso'
 $ProgramExe = 'C:\Program Files\GourmelyPrint Bridge\print-bridge.exe'
