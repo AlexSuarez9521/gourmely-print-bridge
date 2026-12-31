@@ -9,6 +9,10 @@ on:
       turn:
         required: true
         type: string
+      package:
+        description: Commit of the scripts around the approved service.msi
+        required: true
+        type: string
     outputs:
       usable:
         description: false when the machine could not turn its antivirus on
@@ -48,98 +52,107 @@ jobs:
           path: input
           run-id: 52928447506
           github-token: ${{ github.token }}
+      # 5641c6f as it was approved. A later one is the same service.msi with the
+      # scripts of this commit; candidate-<commit>.sha256 says that they are those.
+      - name: The package of this rehearsal
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ('${{ inputs.package }}' -eq '5641c6f') { Copy-Item candidate/GourmelyPrint "$env:RUNNER_TEMP/package" -Recurse; exit 0 }
+          node ops/setup/pack.mjs (Resolve-Path candidate/GourmelyPrint/service.msi).Path "$env:RUNNER_TEMP/package"
+          exit $LASTEXITCODE
       - name: Start the same steps as in the shop, with 13 minutes to end
         shell: pwsh
         timeout-minutes: 2
         env:
           LAB_ENVIRONMENT: ${{ runner.environment }}
-        run: ./ops/visit/lab-run.ps1 -Candidate (Resolve-Path candidate).Path -Legacy (Resolve-Path input/legacy.msi).Path -Road '${{ inputs.road }}'
+        run: ./ops/visit/lab-run.ps1 -Candidate "$env:RUNNER_TEMP\package" -Legacy (Resolve-Path input/legacy.msi).Path -Road '${{ inputs.road }}' -Package '${{ inputs.package }}'
       # Every look sends the evidence away. A machine that dies loses a minute.
       - uses: ./.github/actions/visit-look
         timeout-minutes: 3
         continue-on-error: true
         with:
-          name: visit-${{ inputs.road }}-${{ inputs.turn }}-01
+          name: visit-${{ inputs.road }}-${{ inputs.package }}-${{ inputs.turn }}-01
       - uses: ./.github/actions/visit-look
         timeout-minutes: 3
         continue-on-error: true
         with:
-          name: visit-${{ inputs.road }}-${{ inputs.turn }}-02
+          name: visit-${{ inputs.road }}-${{ inputs.package }}-${{ inputs.turn }}-02
       - uses: ./.github/actions/visit-look
         timeout-minutes: 3
         continue-on-error: true
         with:
-          name: visit-${{ inputs.road }}-${{ inputs.turn }}-03
+          name: visit-${{ inputs.road }}-${{ inputs.package }}-${{ inputs.turn }}-03
       - uses: ./.github/actions/visit-look
         timeout-minutes: 3
         continue-on-error: true
         with:
-          name: visit-${{ inputs.road }}-${{ inputs.turn }}-04
+          name: visit-${{ inputs.road }}-${{ inputs.package }}-${{ inputs.turn }}-04
       - uses: ./.github/actions/visit-look
         timeout-minutes: 3
         continue-on-error: true
         with:
-          name: visit-${{ inputs.road }}-${{ inputs.turn }}-05
+          name: visit-${{ inputs.road }}-${{ inputs.package }}-${{ inputs.turn }}-05
       - uses: ./.github/actions/visit-look
         timeout-minutes: 3
         continue-on-error: true
         with:
-          name: visit-${{ inputs.road }}-${{ inputs.turn }}-06
+          name: visit-${{ inputs.road }}-${{ inputs.package }}-${{ inputs.turn }}-06
       - uses: ./.github/actions/visit-look
         timeout-minutes: 3
         continue-on-error: true
         with:
-          name: visit-${{ inputs.road }}-${{ inputs.turn }}-07
+          name: visit-${{ inputs.road }}-${{ inputs.package }}-${{ inputs.turn }}-07
       - uses: ./.github/actions/visit-look
         timeout-minutes: 3
         continue-on-error: true
         with:
-          name: visit-${{ inputs.road }}-${{ inputs.turn }}-08
+          name: visit-${{ inputs.road }}-${{ inputs.package }}-${{ inputs.turn }}-08
       - uses: ./.github/actions/visit-look
         timeout-minutes: 3
         continue-on-error: true
         with:
-          name: visit-${{ inputs.road }}-${{ inputs.turn }}-09
+          name: visit-${{ inputs.road }}-${{ inputs.package }}-${{ inputs.turn }}-09
       - uses: ./.github/actions/visit-look
         timeout-minutes: 3
         continue-on-error: true
         with:
-          name: visit-${{ inputs.road }}-${{ inputs.turn }}-10
+          name: visit-${{ inputs.road }}-${{ inputs.package }}-${{ inputs.turn }}-10
       - uses: ./.github/actions/visit-look
         timeout-minutes: 3
         continue-on-error: true
         with:
-          name: visit-${{ inputs.road }}-${{ inputs.turn }}-11
+          name: visit-${{ inputs.road }}-${{ inputs.package }}-${{ inputs.turn }}-11
       - uses: ./.github/actions/visit-look
         timeout-minutes: 3
         continue-on-error: true
         with:
-          name: visit-${{ inputs.road }}-${{ inputs.turn }}-12
+          name: visit-${{ inputs.road }}-${{ inputs.package }}-${{ inputs.turn }}-12
       - uses: ./.github/actions/visit-look
         timeout-minutes: 3
         continue-on-error: true
         with:
-          name: visit-${{ inputs.road }}-${{ inputs.turn }}-13
+          name: visit-${{ inputs.road }}-${{ inputs.package }}-${{ inputs.turn }}-13
       - uses: ./.github/actions/visit-look
         timeout-minutes: 3
         continue-on-error: true
         with:
-          name: visit-${{ inputs.road }}-${{ inputs.turn }}-14
+          name: visit-${{ inputs.road }}-${{ inputs.package }}-${{ inputs.turn }}-14
       - uses: ./.github/actions/visit-look
         timeout-minutes: 3
         continue-on-error: true
         with:
-          name: visit-${{ inputs.road }}-${{ inputs.turn }}-15
+          name: visit-${{ inputs.road }}-${{ inputs.package }}-${{ inputs.turn }}-15
       - uses: ./.github/actions/visit-look
         timeout-minutes: 3
         continue-on-error: true
         with:
-          name: visit-${{ inputs.road }}-${{ inputs.turn }}-16
+          name: visit-${{ inputs.road }}-${{ inputs.package }}-${{ inputs.turn }}-16
       - uses: ./.github/actions/visit-look
         timeout-minutes: 3
         continue-on-error: true
         with:
-          name: visit-${{ inputs.road }}-${{ inputs.turn }}-17
+          name: visit-${{ inputs.road }}-${{ inputs.package }}-${{ inputs.turn }}-17
       - name: How it ended
         id: result
         if: always()

@@ -19,15 +19,25 @@ test('the rehearsal of the visit builds, signs and publishes nothing', () => {
   assert.equal(road.match(/run-id: 52928447506/g).length, 2);
   // Every machine leaves what it saw about once a minute, and has a limit.
   assert.equal(new Set(road.match(/name: visit-.*-\d\d$/gm)).size, 17);
+  assert.doesNotMatch(road, /msi\/build|npm ci/);
   assert.match(road, /timeout-minutes: 25/);
   assert.match(read('ops/visit/lab-run.ps1'), /WaitForExit\(13 \* 60000\)/);
   for (const name of ['service-msi.yml', 'release.yml']) assert.doesNotMatch(read(`.github/workflows/${name}`), /m649-visit|ops\/visit/);
   const lab = read('ops/visit/lab.ps1');
   assert.match(lab, /GITHUB_REF -cne 'refs\/heads\/lab\/m649-visit'/);
   assert.match(lab, /throw "Not the approved package: \$name"/);
-  const hashes = read('ops/visit/candidate.sha256');
-  assert.match(hashes, /^dd004ebde30e04ab02e5bfd70e6614748644fffb4591ea0d26d0cbd0ae5b0b3b  service\.msi$/m);
-  assert.equal(hashes.trim().split('\n').length, 8);
+  // The two packages that a visit accepts: the same program, and only one script changed.
+  const visit = read('ops/visit/visita.sh');
+  const accepted = [...visit.matchAll(/^  ([0-9a-f]{7})\) SUMAS=([0-9a-f]{64});;$/gm)];
+  assert.deepEqual(accepted.map(row => row[1]), ['5641c6f', 'ec231b3']);
+  const lists = accepted.map(([, name, sums]) => {
+    const rows = read(`ops/visit/candidate-${name}.sha256`).trim().split('\n');
+    assert.equal(rows.length, 8);
+    assert.ok(rows.includes('dd004ebde30e04ab02e5bfd70e6614748644fffb4591ea0d26d0cbd0ae5b0b3b  service.msi'), name);
+    assert.ok(rows.includes(`${sums}  SHA256SUMS`), name);
+    return rows;
+  });
+  assert.deepEqual(lists[1].filter(row => !lists[0].includes(row)).map(row => row.slice(66)), ['machine.ps1', 'SHA256SUMS']);
 });
 
 test('the scripts of the visit are plain, and say nothing of a shop', () => {

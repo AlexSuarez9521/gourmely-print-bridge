@@ -4,7 +4,8 @@
 # prints. The package is the approved one, by its hashes. Nothing is built.
 param(
     [Parameter(Mandatory)][string]$Candidate, [Parameter(Mandatory)][string]$Legacy,
-    [Parameter(Mandatory)][ValidateSet('completa', 'volver', 'corte')][string]$Road
+    [Parameter(Mandatory)][ValidateSet('completa', 'volver', 'corte', 'ultimo')][string]$Road,
+    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{7}$')][string]$Package
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -22,10 +23,10 @@ $notProved = [Collections.Generic.List[string]]::new()
 $times = [Collections.Generic.List[string]]::new()
 
 # ---- the approved bytes -------------------------------------------------------
-$kit = (New-Item -ItemType Directory "$work\kit").FullName
-foreach ($line in Get-Content "$PSScriptRoot\candidate.sha256") {
+$kit = (New-Item -ItemType Directory "$work\kit-$Package").FullName
+foreach ($line in Get-Content "$PSScriptRoot\candidate-$Package.sha256") {
     $hash, $name = $line -split '  ', 2
-    Copy-Item "$Candidate\GourmelyPrint\$name" $kit
+    Copy-Item "$Candidate\$name" $kit
     if ((Get-FileHash "$kit\$name").Hash -ne $hash) { throw "Not the approved package: $name" }
 }
 if ((Get-FileHash $Legacy).Hash -ne 'DFADF0D17B00EA1D4FC48D23E173329DB59E87EF45C656DA5D4F46B4740870D9') { throw 'Not the 0.1.9 of the rehearsal' }
@@ -168,8 +169,8 @@ function Set-Leftovers {
 function Set-Visit {
     Copy-Item "$PSScriptRoot\visita.sh", "$PSScriptRoot\pb.sh" $work
     Copy-Item "$PSScriptRoot\remoto" $work -Recurse
-    [IO.File]::WriteAllText("$work\kit.sha256", ((Get-ChildItem $kit -File | ForEach-Object { "$((Get-FileHash $_.FullName).Hash.ToLowerInvariant())  $($_.Name)" }) -join "`n") + "`n")
-    [IO.File]::WriteAllText("$work\tienda.env", "EQUIPO=tienda`nUSUARIO=$env:USERNAME`nRV='$far\visita'`nVIEJO=$((Get-FileHash $exe).Hash)`n")
+    [IO.File]::WriteAllText("$work\kit-$Package.sha256", ((Get-ChildItem $kit -File | ForEach-Object { "$((Get-FileHash $_.FullName).Hash.ToLowerInvariant())  $($_.Name)" }) -join "`n") + "`n")
+    [IO.File]::WriteAllText("$work\tienda.env", "EQUIPO=tienda`nUSUARIO=$env:USERNAME`nRV='$far\visita'`nVIEJO=$((Get-FileHash $exe).Hash)`nPAQUETE=$Package`n")
     [IO.File]::WriteAllText("$work\servidor.sql", "estado`n"); [IO.File]::WriteAllText("$work\servidor-manana.sql", "estado`n")
     [void](New-Item -ItemType Directory "$work\tools")
     [IO.File]::WriteAllText("$work\tools\o.sh", "curl -s -m 10 http://127.0.0.1:18080/lab/estado`n")
@@ -306,6 +307,15 @@ try {
     Step 'copiar'
     Step 'antivirus'
     Test-Said 'PREVIO=bien legacy 0\.1\.9' 'as SYSTEM, the installer says that it can'
+    if ($Road -eq 'ultimo') {
+        # Between copying and installing, one file there stops being the approved one.
+        Add-Content "$far\visita\kit\flow.ps1" '# otra cosa'
+        Step 'instalar' 1
+        Test-Said 'no están los archivos aprobados: flow\.ps1' 'it refuses, and says which file'
+        Check (!(Test-Path $root)) 'the installer did not start'
+        Step 'copiar'
+        Step 'antivirus'
+    }
     if ($Road -eq 'completa') { Install-WithCuts } else { Step 'instalar' }
     Test-Said 'SALIDA DEL INSTALADOR: 0' 'the exit code is shown'
     Check (@(Select-String -Path "$root\setup.log" -Pattern ' prepared$').Count -eq 1) 'installed once'
@@ -353,13 +363,42 @@ try {
         $left = @(@($ours) + 'C:\Users\Public\pantalla.ps1', 'C:\Users\Public\Desktop\Prueba.lnk' | Where-Object { Test-Path $_ })
         Check (!$left.Count -and !(Get-ScheduledTask -TaskName AvisoPantalla -ErrorAction SilentlyContinue)) "nothing of our trials is left [$($left -join ', ')]"
         Check (@($theirs | Where-Object { Test-Path $_ }).Count -eq 3) "what is not ours stays"
-        try { Step 'manana' } catch {
+        # Just switched on: the service is not there yet, and that is not a fault.
+        Stop-Service GourmelyPrint -Force
+        [void](Start-Process $shell -ArgumentList '-NoProfile -Command "Start-Sleep 25; Start-Service GourmelyPrint"' -PassThru -WindowStyle Hidden)
+        try { Step 'manana'; Test-Said 'todavía está arrancando' 'it waited for the service instead of ordering the way back' } catch {
             $bad = @($said -split "`n" | Where-Object { $_ -match '^\s*MAL ' })
             if (!$bad.Count -or @($bad | Where-Object { $_ -notmatch 'protección encendida' }).Count) { throw }
             $notProved.Add('mañana: the antivirus of a hosted machine is off')
         }
         Stop-Printer
         Assert-New 'after the visit'
+    } elseif ($Road -eq 'ultimo') {
+        # An antivirus takes the program and the whole folder of the installer.
+        Stop-Service GourmelyPrint -Force
+        foreach ($i in 1..20) { if (!@(Programs).Count) { break }; Start-Sleep -Milliseconds 500 }
+        Remove-Item $exe -Force
+        Remove-Item $root -Recurse -Force
+        Step 'ultimo' 1
+        Test-Said 'falló dos veces' 'the last resort is not the first'
+        Step 'volver' 1
+        Step 'volver otra' 1
+        Test-Said 'Ahora «visita\.sh ultimo»' 'after two failures it says what is left'
+        Step 'ultimo'
+        Test-Said 'SALIDA DEL REGRESO: 0' 'the last resort ended with 0'
+        Step 'papel-regreso'
+        Test-Papers 1 'after the last resort'
+        Step 'papel-regreso si'
+        Stop-Printer
+        $rows = @(Programs)
+        Check ($rows.Count -eq 1 -and !(Service) -and (Get-FileHash $exe).Hash -eq $before.exe -and (Get-FileHash $config).Hash -eq $before.config) 'one program, the one of before, with its station'
+        Check ($rows[0].SessionId -eq @(Get-Desktop)[0].SessionId -and (Invoke-CimMethod -InputObject $rows[0] -MethodName GetOwner).User -eq $env:USERNAME) 'on the desktop of its user'
+        Check (Test-RunEntry) 'it opens again at the next sign-in'
+        # And the next sign-in, as Windows does it.
+        Stop-Process -Id $rows[0].ProcessId -Force; Start-Sleep -Seconds 2
+        [void](Start-Process (Get-Item $run).GetValue('GourmelyPrint Bridge').Trim('"') -PassThru)
+        foreach ($i in 1..60) { if ((Get-Who) -eq 'old') { break }; Start-Sleep -Milliseconds 500 }
+        Check ((Get-Who) -eq 'old' -and (Test-Ticket) -eq 'one ticket') 'and prints one ticket'
     } elseif ($Road -eq 'corte') {
         Invoke-Freeze
         Step 'volver'
@@ -380,8 +419,16 @@ try {
         Check (!(Test-Path $exe) -and !@(Programs).Count) 'the new program is gone and nothing prints'
         Step 'manana' 1
         Test-Said 'pudo ser el antivirus' 'the look of the morning sees it and says what to do'
-        Step 'volver'
+        # With the shop open it asks first: the notice covers the till.
+        [void](Invoke-RestMethod 'http://127.0.0.1:18080/lab/abierto' -Method Post -Body '1' -ContentType 'text/plain')
+        Step 'volver' 1
+        Test-Said 'cóbrenle desde el celular' 'with the shop open it asks before covering the till'
+        Check ((Phase) -eq 'done' -and !@(Get-ChildItem "$far\visita\corridas\volver*").Count) 'and nothing started'
+        Step 'volver si'
         Test-Said 'SALIDA DEL REGRESO: 0' 'the exit code of the way back is shown'
+        Test-Said 'SALEN SOLAS' 'it shows which orders come out by themselves'
+        Test-Said 'YA NO SALEN' 'and which ones the server dropped'
+        [void](Invoke-RestMethod 'http://127.0.0.1:18080/lab/abierto' -Method Post -Body '0' -ContentType 'text/plain')
         Test-Notice 'returning' 'returned' 'going back'
         Step 'papel-regreso'
         Test-Papers 1 'after going back'

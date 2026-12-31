@@ -2,13 +2,15 @@
 // machine. The station connects to it as to the real one (Engine.IO 4, Socket.IO
 // 5, namespace /print), and it can send one paper to the station.
 // GET /lab/estado answers what the visit asks the platform; POST /lab/papel
-// sends the body (base64) to CAJA and answers what the station said.
+// sends the body (base64) to CAJA and answers what the station said. POST
+// /lab/abierto with 1 or 0 opens or closes the pretend shop.
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 
 let station = null;
 let hello = 0;
 let version = '';
+let open = false;
 const waiting = new Map();
 const log = text => console.log(`${new Date().toISOString().slice(11, 19)} ${text}`);
 
@@ -38,7 +40,11 @@ const server = createServer((request, response) => {
     const send = (code, text) => { response.statusCode = code; response.end(text); };
     if (request.url === '/lab/estado') {
       const ago = hello ? Math.round((Date.now() - hello) / 1000) : 'nunca';
-      return send(200, `ABIERTOS=0 \nCAJA=closed 30 17:20\nPENDIENTES=0\nESTACION_HACE=${station ? ago : 9999}\nHOY_receipt=1 impresos, 0 fallidos, 0 esperando\nMALOS=0\nATASCADOS=0\nVERSION_ESTACION=${version}\n`);
+      return send(200, `ABIERTOS=${open ? '2 12:open,13:open' : '0 '}\nCAJA=${open ? 'open' : 'closed'} 30 17:20\nPENDIENTES=0\nESTACION_HACE=${station ? ago : 9999}\nHOY_receipt=1 impresos, 0 fallidos, 0 esperando\nMALOS=0\nATASCADOS=0\n${open ? 'ESPERA=20:01:02 kitchen pedido 13, sale antes de las 20:06:02\nCADUCO=19:40:00 kitchen pedido 12 expired\n' : ''}VERSION_ESTACION=${version}\n`);
+    }
+    if (request.url === '/lab/abierto' && request.method === 'POST') {
+      open = body === '1';
+      return send(200, String(open));
     }
     if (request.url === '/lab/papel' && request.method === 'POST') {
       if (!station) return send(503, 'no station');

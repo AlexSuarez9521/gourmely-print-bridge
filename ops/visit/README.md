@@ -5,8 +5,8 @@ session, one step at a time. Each step prints what to tell the owner, what it
 saw, and whether to go on. Asking for a step again never repeats it there.
 
 - The folder of a visit adds what is not in this repository: `tienda.env`
-  (computer, person, folder, program of today), `kit/`, `kit.sha256`,
-  `servidor.sql` and `servidor-manana.sql`.
+  (computer, person, folder, program of today, package), a folder and a list
+  `kit-<commit>` for each approved package, `servidor.sql` and `servidor-manana.sql`.
 - `remoto/cartel.ps1` is the notice on the screen of the person who is signed in.
   It checks by its own colours, every second, that it is really on top.
 - `remoto/visita.ps1` runs on the computer of the shop, in PowerShell 5.1. Long
@@ -14,7 +14,11 @@ saw, and whether to go on. Asking for a step again never repeats it there.
 
 `.github/workflows/visit-lab.yml` rehearses these very files on Windows when
 `lab/m649-visit` is pushed. It downloads the package of the approved run,
-compares it with `candidate.sha256` and builds nothing. Do not push the same
+compares it with `candidate-<commit>.sha256` and builds nothing. `visita.sh`
+accepts those packages and no other, and looks at the files of the shop again
+just before installing.
+
+Do not push the same
 commit to `lab/m649-combined`: that one builds another package.
 
 `lab-camera.ps1` looks at the screen twice a second and keeps a picture of every

@@ -16,6 +16,7 @@ jobs:
     with:
       road: completa
       turn: '1'
+      package: ec231b3
 
   completa-2:
     needs: completa-1
@@ -24,20 +25,14 @@ jobs:
     with:
       road: completa
       turn: '2'
-
-  completa-3:
-    needs: completa-2
-    if: needs.completa-2.outputs.usable == 'false'
-    uses: ./.github/workflows/visit-road.yml
-    with:
-      road: completa
-      turn: '3'
+      package: ec231b3
 
   corte-1:
     uses: ./.github/workflows/visit-road.yml
     with:
       road: corte
       turn: '1'
+      package: ec231b3
 
   corte-2:
     needs: corte-1
@@ -46,55 +41,78 @@ jobs:
     with:
       road: corte
       turn: '2'
+      package: ec231b3
 
-  corte-3:
-    needs: corte-2
-    if: needs.corte-2.outputs.usable == 'false'
+  ultimo-1:
     uses: ./.github/workflows/visit-road.yml
     with:
-      road: corte
-      turn: '3'
+      road: ultimo
+      turn: '1'
+      package: ec231b3
 
-  # On 31 Dec one machine of this road stopped answering and the next one was
+  ultimo-2:
+    needs: ultimo-1
+    if: needs.ultimo-1.outputs.usable == 'false'
+    uses: ./.github/workflows/visit-road.yml
+    with:
+      road: ultimo
+      turn: '2'
+      package: ec231b3
+
+  # On 31 Dec one machine of this road stopped answering and the next ones were
   # green. Six at once, to know how often it happens and where.
   volver-1:
     uses: ./.github/workflows/visit-road.yml
     with:
       road: volver
       turn: '1'
+      package: ec231b3
 
   volver-2:
     uses: ./.github/workflows/visit-road.yml
     with:
       road: volver
       turn: '2'
+      package: ec231b3
 
   volver-3:
     uses: ./.github/workflows/visit-road.yml
     with:
       road: volver
       turn: '3'
+      package: ec231b3
 
   volver-4:
     uses: ./.github/workflows/visit-road.yml
     with:
       road: volver
       turn: '4'
+      package: ec231b3
 
   volver-5:
     uses: ./.github/workflows/visit-road.yml
     with:
       road: volver
       turn: '5'
+      package: ec231b3
 
   volver-6:
     uses: ./.github/workflows/visit-road.yml
     with:
       road: volver
       turn: '6'
+      package: ec231b3
+
+  # The same visit files with the package that was approved first.
+  before-1:
+    uses: ./.github/workflows/visit-road.yml
+    with:
+      road: volver
+      turn: '1'
+      package: 5641c6f
 
   verdict:
-    needs: [completa-1, completa-2, completa-3, corte-1, corte-2, corte-3, volver-1, volver-2, volver-3, volver-4, volver-5, volver-6]
+    needs: [completa-1, completa-2, corte-1, corte-2, ultimo-1, ultimo-2, volver-1, volver-2, volver-3, volver-4, volver-5, volver-6, before-1]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -105,7 +123,7 @@ jobs:
         run: |
           set -euo pipefail
           bad=0
-          for road in completa volver corte; do
+          for road in completa volver corte ultimo before; do
             passed=$(jq -r --arg r "$road-" '[to_entries[] | select(.key | startswith($r)) | select(.value.result == "success" and .value.outputs.usable == "true")] | length' <<<"$NEEDS")
             failed=$(jq -r --arg r "$road-" '[to_entries[] | select(.key | startswith($r)) | select(.value.result != "success" and .value.result != "skipped")] | length' <<<"$NEEDS")
             echo "$road: passed on $passed, failed on $failed"

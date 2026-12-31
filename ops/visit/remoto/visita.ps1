@@ -6,6 +6,7 @@ $ProgressPreference = 'SilentlyContinue'
 $Base = $PSScriptRoot
 $Kit = "$Base\kit"
 $Runs = "$Base\corridas"
+$Night = "$Base\noche"
 $Setup = 'C:\Program Files\GourmelyPrint Setup'
 $ProgramDir = 'C:\Program Files\GourmelyPrint Bridge'
 $Sign = 'C:\Program Files\GourmelyPrint Visita'
@@ -115,6 +116,10 @@ function Invoke-Run([string]$Name) {
                 $text += (& $PS -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$Kit\setup.ps1" 2>&1 | Out-String); $code = $LASTEXITCODE }
             # The way back does not depend on the notice, and waits little for it.
             'volver' { $text = "AVISO: $(Quiet { Show-Sign 'volviendo' 15 })`r`n"; $text += (& $PS -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$Setup\setup.ps1" -GoBack 2>&1 | Out-String); $code = $LASTEXITCODE }
+            'ultimo' {
+                $text = "AVISO: $(Quiet { Show-Sign 'volviendo' 15 })`r`n"
+                $text += (& $PS -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$Base\visita.ps1" -Haz manual 2>&1 | Out-String); $code = $LASTEXITCODE
+            }
             default { $text = 'unknown work' }
         }
     } catch { $text += $_.Exception.Message }
@@ -126,6 +131,7 @@ function Invoke-Run([string]$Name) {
     for ($i = 0; $i -lt 200 -and $code -eq 1 -and (Quiet { Get-ScheduledTask -TaskName 'GourmelyPrint Setup' -TaskPath '\' -ErrorAction Stop }) -and (Get-Phase) -notin 'done', 'returned'; $i++) { Start-Sleep -Seconds 3 }
     $end = switch (Get-Phase) { 'done' { 'listo' } 'returned' { 'regreso' } default { 'sin-cambios' } }
     if ($code -eq 40) { $end = 'sin-cambios' }
+    if ($Name -like 'ultimo-*' -and $code -eq 0) { $end = 'regreso' }
     try { Close-Sign $end $Name } catch { Quiet { Remove-Sign } }
     Quiet { Unregister-ScheduledTask -TaskName (TaskName $Name) -TaskPath '\' -Confirm:$false }
 }
@@ -172,7 +178,37 @@ function Test-Before {
     Assert-Kit $Kit
     Assert-Commands
     $before = Get-Before
+    # For the last resort: today's program and whose it is, outside the folder of
+    # the installer, which an antivirus could take away with the rest.
+    New-Item -ItemType Directory -Force $Night | Out-Null
+    if ($before.Kind -eq 'legacy') {
+        [IO.File]::Copy("$ProgramDir\print-bridge.exe", "$Night\anterior.exe", $true)
+        if ((Get-FileHash -LiteralPath "$Night\anterior.exe" -Algorithm SHA256).Hash -ne $before.Hash) { throw 'today''s program was not copied' }
+        [IO.File]::WriteAllText("$Night\antes.json", ($before | ConvertTo-Json -Compress))
+    }
     "PREVIO=bien $($before.Kind) $($before.Version) vinculada=$($before.Paired) abierta=$($before.Running) escucha=$($before.Listening) impresoras=$($before.Printers)"
+}
+
+# The last resort, by hand: with the functions of the approved package that is in
+# this folder, without its installed copy and without Windows Installer. It does
+# not look nice on Windows' list of programs; it prints.
+function Restore-ByHand {
+    Set-StrictMode -Version 2.0
+    . "$Kit\machine.ps1"
+    . "$Kit\flow.ps1"
+    # Whatever is still trying to do the same would get in the way.
+    foreach ($name in $ResumeTask, $NoticeTask, $OpenTask) { Try-Step 'last-task' { Remove-Task $name } }
+    foreach ($row in @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*GourmelyPrint Setup\setup.ps1*' })) { Stop-Process -Id $row.ProcessId -Force -ErrorAction SilentlyContinue }
+    $SetupRoot = $Night
+    $before = [IO.File]::ReadAllText("$Night\antes.json") | ConvertFrom-Json
+    Repair-OldProgram (New-SetupState '0.2.0' $before)
+    if ((Get-ProgramHash) -ne $before.Hash) { throw 'the previous program is not in its place' }
+    # It opens by itself at the next sign-in, and now.
+    $sid = Get-StationOwner $before
+    Try-Step 'last-start' { Set-UserRun $sid 'GourmelyPrint Bridge' "`"$ProgramExe`"" }
+    Restore-OldProgram $before
+    if (!@(Get-DesktopRows).Count) { throw 'the previous program is not open; that person has to sign in' }
+    'ULTIMO=bien'
 }
 
 # ---- how the shop is ----------------------------------------------------------
@@ -312,6 +348,7 @@ try {
         'trabajo' { Invoke-Run $Nombre }
         'seguir' { Show-Run $Nombre }
         'previo' { Test-Before }
+        'manual' { Restore-ByHand }
         'estado' { Show-State }
         'papel' { Send-Paper }
         'amenazas' {
