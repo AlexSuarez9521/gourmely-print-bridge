@@ -37,7 +37,8 @@ function Start-Hub {
     throw 'No stand-in server'
 }
 function Stop-Hub { if ($hub) { $hub.Kill(); $hub.WaitForExit(); $script:hub = $null } }
-# The same command that a remote session uses.
+# The same command that a remote session uses. Started from PowerShell 7 on
+# purpose, with its module folders inherited: the first real run failed there.
 function Start-Setup([string]$Extra = '', [string]$From = $Kit) {
     Start-Process $shell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$From\setup.ps1`" $Extra" -PassThru -NoNewWindow
 }
@@ -60,16 +61,29 @@ function Ask([string]$Line, [int]$Wait = 10000) {
         $answer.Result | ConvertFrom-Json
     } finally { $pipe.Dispose() }
 }
+# Whatever the last case left, also after a failure.
 function Reset-Computer {
     Stop-Hub
-    UserPrograms | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-    foreach ($item in Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall' | Where-Object { $_.GetValue('DisplayName') -eq 'GourmelyPrint Bridge' }) { Msi "/x $($item.PSChildName)" }
-    if ((Kinds) -or (Service) -or (Programs)) { throw 'The computer is not clean' }
+    Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Installer' -Name DisableMSI -ErrorAction SilentlyContinue
+    Get-ScheduledTask | Where-Object TaskName -like 'GourmelyPrint*' | Unregister-ScheduledTask -Confirm:$false
+    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -match 'setup\.ps1|aviso\.ps1' } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    UserPrograms | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    foreach ($item in Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall' | Where-Object { $_.GetValue('DisplayName') -eq 'GourmelyPrint Bridge' }) {
+        try { Msi "/x $($item.PSChildName)" } catch { Say "cleaning: $($_.Exception.Message)" }
+    }
+    if (Service) {
+        Say 'cleaning: a service was left behind'
+        Stop-Service GourmelyPrint -Force -ErrorAction SilentlyContinue
+        sc.exe delete GourmelyPrint | Out-Null
+    }
+    Programs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    foreach ($i in 1..15) { if (!(Service) -and !(Programs)) { break }; Start-Sleep -Seconds 1 }
     $stamp = [guid]::NewGuid()
     foreach ($path in $data, 'C:\ProgramData\GourmelyPrint.Updates') { if (Test-Path $path) { Rename-Item $path "$(Split-Path $path -Leaf)-$stamp" } }
+    foreach ($path in $root, (Split-Path $exe), 'HKLM:\SOFTWARE\GourmelyPrint') { if (Test-Path $path) { Remove-Item $path -Recurse -Force } }
     Remove-ItemProperty -Path $run -Name 'GourmelyPrint Bridge' -ErrorAction SilentlyContinue
-    Get-ScheduledTask | Where-Object TaskName -like 'GourmelyPrint*' | Unregister-ScheduledTask -Confirm:$false
-    if (Test-Path $root) { Remove-Item $root -Recurse -Force }
+    if ((Kinds) -or (Service) -or (Programs)) { throw 'The computer is not clean' }
 }
 # A shop like Pizza Brava: paired, opened by a logon entry and by a task.
 function New-Shop([string]$Package, [switch]$Unpaired) {

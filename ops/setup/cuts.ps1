@@ -47,6 +47,16 @@ $back = [ordered]@{
     'back: old file copied'     = { (File-Version) -like '0.1.*' }
 }
 
+# Windows Installer needs about two seconds there. Some of the states above can
+# pass too fast to be seen, so also cut by the clock, well inside its work.
+$inside = [Diagnostics.Stopwatch]::new()
+function Test-Inside([string]$Now, [int]$Milliseconds) {
+    if (!$inside.IsRunning -and (Test-Working $Now)) { $inside.Start() }
+    $inside.IsRunning -and $inside.ElapsedMilliseconds -ge $Milliseconds
+}
+foreach ($ms in 100, 300, 600, 1000, 1500) { $forward["inside, $ms ms"] = [scriptblock]::Create("Test-Inside 'installing' $ms") }
+foreach ($ms in 150, 500, 1000) { $back["back: inside, $ms ms"] = [scriptblock]::Create("Test-Inside 'returning' $ms") }
+
 function Stop-Power {
     Get-ScheduledTask -TaskName 'GourmelyPrint Setup' -ErrorAction SilentlyContinue | Disable-ScheduledTask | Out-Null
     $all = @(Get-CimInstance Win32_Process | Where-Object {
@@ -70,6 +80,7 @@ function Invoke-Cut([string]$Name, [scriptblock]$When, [string]$Extra = '') {
     $from = if ($Extra) { $root } else { $Kit }
     $p = Start-Setup $Extra $from
     $null = $p.Handle
+    $inside.Reset()
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $hit = $false
     while ($watch.Elapsed.TotalSeconds -lt 240) {
@@ -95,9 +106,10 @@ function Invoke-Cut([string]$Name, [scriptblock]$When, [string]$Extra = '') {
     foreach ($i in 1..100) { if (!(Get-ScheduledTask -TaskName 'GourmelyPrint Setup' -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Seconds 4 }
     $ended = !(Get-ScheduledTask -TaskName 'GourmelyPrint Setup' -ErrorAction SilentlyContinue)
     $last = Get-Who
-    $ok = $hit -and $ended -and !$two -and $last -in 'old', 'new' -and $first -le 60 -and $who
+    # A state that nobody saw is a cut after the end: it still has to print.
+    $ok = $ended -and !$two -and $last -in 'old', 'new' -and $first -le 60 -and $who
     if (!$ok) { Show-Log }
-    $row = [pscustomobject]@{ Cut = $Name; Left = $left; Prints = $last; After = "$first s"; Ended = "$ended $(Phase)"; Ok = $ok }
+    $row = [pscustomobject]@{ Cut = "$Name$(if (!$hit) { ' (not seen)' })"; Left = $left; Prints = $last; After = "$first s"; Ended = "$ended $(Phase)"; Ok = $ok }
     $table.Add($row)
     Say "who prints: «$last», first seen after $first s, two at once=$two, ended=$ended, ok=$ok"
 }
@@ -113,45 +125,60 @@ function Invoke-Again([string]$Name) {
     UserPrograms | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 }
 
+# One broken row must not hide the others.
+$dirty = $false
+function Row([string]$Name, [scriptblock]$Body) {
+    if ($script:dirty) { $table.Add([pscustomobject]@{ Cut = $Name; Left = 'NOT RUN'; Prints = ''; After = ''; Ended = ''; Ok = $false }); return }
+    try { . $Body }
+    catch {
+        Say "ROW FAILED: $($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))"
+        try { Show-Log } catch { }
+        $table.Add([pscustomobject]@{ Cut = $Name; Left = $_.Exception.Message; Prints = '?'; After = ''; Ended = ''; Ok = $false })
+    }
+    try { Reset-Computer } catch { Say "could not clean: $($_.Exception.Message)"; $script:dirty = $true }
+}
 foreach ($name in $forward.Keys) {
-    New-Shop $Legacy -Unpaired
-    Invoke-Cut $name $forward[$name]
-    if (($table[-1].Left -like '*mark=True*' -or $name -eq 'prepared')) { Invoke-Again $name }
-    Reset-Computer
+    Row $name {
+        New-Shop $Legacy -Unpaired
+        Invoke-Cut $name $forward[$name]
+        if ($table[-1].Left -like '*mark=True*' -or $name -eq 'prepared') { Invoke-Again $name }
+    }
 }
 foreach ($name in $back.Keys) {
-    New-Shop $Legacy -Unpaired
-    Invoke-SetupHere 0
-    UserPrograms | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-    Set-Quiet
-    Invoke-Cut $name $back[$name] '-GoBack'
-    Reset-Computer
+    Row $name {
+        New-Shop $Legacy -Unpaired
+        Invoke-SetupHere 0
+        UserPrograms | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+        Set-Quiet
+        Invoke-Cut $name $back[$name] '-GoBack'
+    }
 }
 # Windows Installer refuses everything (a policy, a broken service): the way
 # back is done by hand, and afterwards the installer has to work again.
 Say '---- Windows Installer refuses everything'
-New-Shop $Legacy -Unpaired
 $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Installer'
-Invoke-SetupHere 0
-UserPrograms | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-[void](New-Item -Path $policy -Force)
-Set-ItemProperty -Path $policy -Name DisableMSI -Value 2 -Type DWord
-Set-Quiet
-$clock = [Diagnostics.Stopwatch]::StartNew()
-$p = Start-Setup '-GoBack' $root; $null = $p.Handle
-if (!$p.WaitForExit(600000)) { Show-Log; throw 'By hand did not finish' }
-foreach ($i in 1..60) { $who = Get-Who; if ($who) { break }; Start-Sleep -Seconds 1 }
-$byHand = [bool](Select-String -Path "$root\setup.log" -Pattern 'by-hand' -Quiet)
-$same = (Get-FileHash $exe).Hash -eq $before.exe -and (Get-FileHash $config).Hash -eq $before.config -and !(Test-Svc)
-$entry = [bool](Get-ItemProperty $run).PSObject.Properties['GourmelyPrint Bridge']
-Show-Log
-$table.Add([pscustomobject]@{ Cut = 'no Windows Installer'; Left = "by hand=$byHand same=$same entry=$entry"; Prints = $who; After = "$([int]$clock.Elapsed.TotalSeconds) s"
-    Ended = "exit $($p.ExitCode)"; Ok = ($who -eq 'old' -and $byHand -and $same -and $entry -and $p.ExitCode -eq 0) })
-Remove-ItemProperty -Path $policy -Name DisableMSI
-Invoke-Again 'no Windows Installer'
-Reset-Computer
+Row 'no Windows Installer' {
+    New-Shop $Legacy -Unpaired
+    Invoke-SetupHere 0
+    UserPrograms | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+    [void](New-Item -Path $policy -Force)
+    Set-ItemProperty -Path $policy -Name DisableMSI -Value 2 -Type DWord
+    Set-Quiet
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $p = Start-Setup '-GoBack' $root; $null = $p.Handle
+    if (!$p.WaitForExit(600000)) { Show-Log; throw 'By hand did not finish' }
+    foreach ($i in 1..60) { $who = Get-Who; if ($who) { break }; Start-Sleep -Seconds 1 }
+    $byHand = [bool](Select-String -Path "$root\setup.log" -Pattern 'by-hand' -Quiet)
+    $same = (Get-FileHash $exe).Hash -eq $before.exe -and (Get-FileHash $config).Hash -eq $before.config -and !(Test-Svc)
+    $entry = [bool](Get-ItemProperty $run).PSObject.Properties['GourmelyPrint Bridge']
+    Show-Log
+    $table.Add([pscustomobject]@{ Cut = 'no Windows Installer'; Left = "by hand=$byHand same=$same entry=$entry"; Prints = $who; After = "$([int]$clock.Elapsed.TotalSeconds) s"
+        Ended = "exit $($p.ExitCode)"; Ok = ($who -eq 'old' -and $byHand -and $same -and $entry -and $p.ExitCode -eq 0) })
+    Remove-ItemProperty -Path $policy -Name DisableMSI
+    Invoke-Again 'no Windows Installer'
+}
 $table | Format-Table Cut, Prints, After, Ended, Ok, Left -AutoSize | Out-String -Width 300 | Write-Host
 $marked = @($table | Where-Object { $_.Left -like '*mark=True*' }).Count
 Say "$($table.Count) rows; $marked cuts left Windows Installer interrupted"
 if ($table | Where-Object { !$_.Ok }) { throw 'At least one cut did not end with one program printing within a minute' }
-if ($marked -lt 3) { throw 'Too few cuts inside Windows Installer to prove anything' }
+if ($marked -lt 5) { throw 'Too few cuts inside Windows Installer to prove anything' }
