@@ -16,7 +16,7 @@ test('isolated hosted MSI build from the pinned Tauri release, never a publicati
   assert.match(yaml, /75b4cb1270b13888224152e144671a5d64987a14/);
   assert.match(yaml, /npm run tauri -- build --bundles msi/);
   assert.match(yaml, /--lib windows_acl::handoff::tests/);
-  assert.equal(yaml.match(/persist-credentials: false/g)?.length, 5);
+  assert.equal(yaml.match(/persist-credentials: false/g)?.length, 7);
   assert.doesNotMatch(yaml, /secrets|self-hosted|workflow_dispatch/i);
 });
 
@@ -49,7 +49,7 @@ test('block outbound legacy update checks only after hosted guard, before instal
 
 
 test('the real WiX template is linked before compiling either Rust application', () => {
-  const yaml = readContract('.github/workflows/service-msi.yml').split('\n  msi:')[1]
+  const yaml = readContract('.github/workflows/service-msi.yml').split('\n  packages:')[1]
     .replace('. ./candidate/ops/msi/preflight.ps1', () => readContract('ops/msi/preflight.ps1'));
   const probe = yaml.indexOf('npm run tauri -- bundle --bundles msi');
   const lookup = yaml.indexOf("Resolve-LabWix (Join-Path $env:LOCALAPPDATA 'tauri')");
@@ -90,17 +90,18 @@ test('only the tested MSI and its checksum leave a green disposable lab', () => 
   assert.ok(preflight.indexOf('Assert-LabRunner') > 0 && preflight.indexOf('Assert-LabRunner') < preflight.indexOf('npm ci'));
   assert.ok(guard > 0 && guard < workflow.indexOf('Start-Service Spooler'));
   assert.match(workflow, /hosted_windows_queue -- --ignored --exact[\s\S]+1 passed/);
-  const upload = workflow.indexOf('uses: actions/upload-artifact@');
-  assert.ok(upload > workflow.indexOf('run: ./ops/msi/lab.ps1'));
-  const [lab, setup] = workflow.split('\n  setup:\n');
-  const kept = [...lab.matchAll(/if: success\(\) && needs\.busy\.result == 'success' && needs\.updater\.result == 'success'\s+uses: actions\/upload-artifact@v7\s+with:\s+name: (\S+)/g)];
-  assert.deepEqual(kept.map(m => m[1]), ['installer-rehearsal-input', 'service-msi-combined-lab-only']);
-  assert.equal(lab.match(/uses: actions\/upload-artifact/g).length, 2);
-  // The candidate that may be signed later has been installed by the real installer.
-  assert.match(setup, /^    needs: msi\n/);
-  const proved = setup.indexOf('./ops/setup/lab.ps1');
-  assert.ok(proved > 0 && proved < setup.indexOf('name: definitive-candidate'));
-  assert.match(setup, /if: success\(\)\s+uses: actions\/upload-artifact@v7\s+with:\s+name: definitive-candidate/);
+  assert.ok(workflow.indexOf('name: msi-proof') > workflow.indexOf('run: ./ops/msi/lab.ps1'));
+  const job = id => workflow.split(`\n  ${id}:\n`)[1].split(/\n  [a-z]+:\n/)[0];
+  assert.match(job('setup'), /ops\/setup\/lab\.ps1 -Kit \$kit/);
+  // Nothing is kept for a shop unless every rehearsal passed, with equal bytes.
+  const last = job('candidate');
+  assert.match(last, /^    needs: \[busy, updater, packages, msi, setup\]\n/);
+  assert.doesNotMatch(last, /always\(\)|cancelled\(\)|continue-on-error/);
+  assert.ok(last.indexOf('all/msi-proof/SHA256SUMS') < last.indexOf('name: definitive-candidate'));
+  for (const name of ['definitive-candidate', 'service-msi-combined-lab-only']) {
+    assert.equal(workflow.split(`name: ${name}\n`).length, 2);
+    assert.ok(last.includes(`name: ${name}\n`));
+  }
   assert.match(workflow, /hosted_windows_queue -- --ignored --exact/);
   const script = readContract('ops/msi/lab.ps1');
   assert.ok(script.indexOf('/printers/access') > script.indexOf("Healthy '0.2.0' $true"));
@@ -120,8 +121,8 @@ test('fast busy pair first; an inconclusive refusal cannot publish even after a 
   const workflow = readContract('.github/workflows/service-msi.yml');
   const lab = readContract('ops/msi/lab.ps1');
   assert.ok(workflow.indexOf('\n  busy:') > 0 && workflow.indexOf('\n  busy:') < workflow.indexOf('\n  msi:'));
-  assert.match(workflow, /needs: busy[\s\S]+!cancelled\(\)/);
-  assert.match(workflow, /success\(\) && needs\.busy\.result == 'success'/);
+  assert.match(workflow, /\n  packages:\s+needs: busy\n/);
+  assert.match(workflow, /\n  msi:\s+needs: packages\n/);
   assert.match(workflow, /-BusyOnly/);
   assert.match(lab, /Transaction service -Busy[\s\S]*?finally \{[\s\S]*?Healthy '0\.1\.9' \$true/);
   const paired = lab.slice(lab.indexOf('Real paired desktop intact'));

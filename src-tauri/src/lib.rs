@@ -63,10 +63,12 @@ pub mod tray;
 pub mod update_feed;
 pub mod update_policy;
 #[cfg(any(test, windows))]
+#[cfg_attr(debug_assertions, allow(dead_code))]
 mod update_trace;
 #[cfg(windows)]
 pub mod windows_acl;
 #[cfg(any(test, all(windows, not(debug_assertions))))]
+#[cfg_attr(debug_assertions, allow(dead_code, unused_imports))]
 mod windows_runtime;
 
 use tauri::{Manager, WindowEvent};

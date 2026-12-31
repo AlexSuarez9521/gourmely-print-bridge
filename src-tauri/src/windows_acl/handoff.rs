@@ -3,6 +3,7 @@ use crate::update_trace::Stage;
 use std::io;
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
 

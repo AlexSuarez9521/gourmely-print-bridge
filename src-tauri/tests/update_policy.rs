@@ -43,6 +43,7 @@ struct Lab(PathBuf);
 impl Lab {
     fn new() -> Self {
         let dir = std::env::temp_dir().join(format!("policy-{}", uuid::Uuid::new_v4()));
+        #[cfg_attr(windows, allow(unused_mut))]
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {

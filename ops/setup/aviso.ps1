@@ -46,7 +46,9 @@ function Set-NoticeWord($Form, [string]$Word) {
 if ($Picture) {
     $form = New-NoticeForm (New-Object Drawing.Rectangle(0, 0, 1366, 768)) $Word
     $bitmap = New-Object Drawing.Bitmap(1366, 768)
-    [void]$form.Handle
+    # The labels only exist for Windows once the form has been shown.
+    $form.Show()
+    [Windows.Forms.Application]::DoEvents()
     $form.DrawToBitmap($bitmap, (New-Object Drawing.Rectangle(0, 0, 1366, 768)))
     $bitmap.Save($Picture, [Drawing.Imaging.ImageFormat]::Png)
     $bitmap.Dispose(); $form.Dispose()
