@@ -78,7 +78,7 @@ test('the installer has no timed return, no network download, no force and no se
   assert.deepEqual(all.match(/stationToken/g).length, 2);
   // The minute-long repetition only exists until the state is final.
   const flow = read('ops/setup/flow.ps1');
-  assert.match(flow, /Set-Phase \$State 'done' }[^}]+Remove-Rollback \$State }[^}]+Remove-OldStart }\s+Set-Notice 'listo'\s+Complete-Task \$State/);
+  assert.match(flow, /Set-Phase \$State 'done' }[^}]+Remove-Rollback \$State }[^}]+Remove-OtherRegistration \$State }[^}]+Remove-OldStart }\s+Set-Notice 'listo'\s+Complete-Task \$State/);
   assert.match(flow, /Set-Phase \$State 'returned' }\s+Set-Notice 'regreso'\s+Complete-Task \$State/);
 });
 

@@ -51,7 +51,7 @@ reported in the log.
 | If this happens | Who prints |
 |---|---|
 | The power goes while Windows Installer works | When it returns, the task finishes the installation once. If that fails, the previous program |
-| The power goes on the way back | The previous program, put back by hand in seconds. Windows Installer would first undo its interrupted work, which took from 35 seconds to 4 minutes in the lab. 0.1.9 may then be missing from the list of installed programs; it prints, and the installer can run again |
+| The power goes on the way back | The previous program, put back by hand in seconds. Windows Installer would first undo its interrupted work, which took from 35 seconds to 4 minutes in the lab. Once it prints, its own package puts it back on the list of installed programs |
 | Another program is being installed, or left its own work half done | The same as without it. The installer only stops or deletes what names our folder; the rest stays and is written in `setup.log` |
 | Something half done stays there because nothing proves whose it is | The next installer of any program may run it and bring the other version back. The task «GourmelyPrint Setup» then stays up to 30 days, runs when Windows Installer finishes with any program, at startup and every ten minutes, and puts back what printed |
 | Windows Installer refuses or hangs on the way back | The previous program: the installer removes the service, puts the same file back and returns the station to its user by itself |
@@ -94,7 +94,7 @@ run of the commit that is going to be installed.
 
 | | This Mac | Windows lab | Only a real shop |
 |---|---|---|---|
-| A cut at every step, and a second cut during the recovery | simulated, 2260 cuts, 864 of them next to another installer | 26 real ones, 9 of them going back, and once without Windows Installer (`ops/setup/cuts.ps1`) | pulling the plug |
+| A cut at every step, and a second cut during the recovery | simulated, 2320 cuts, 864 of them next to another installer | 26 real ones, 9 of them going back, and once without Windows Installer (`ops/setup/cuts.ps1`) | pulling the plug |
 | Every step failing for ever, or once | simulated | | |
 | What Windows Installer does with an interrupted installation | both answers simulated | yes, killing it in the middle | |
 | Over 0.1.9, over the published 0.1.7, clean | | yes | |

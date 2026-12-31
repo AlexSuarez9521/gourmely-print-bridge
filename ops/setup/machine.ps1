@@ -12,7 +12,7 @@ Add-Type ConvertFrom-Json ConvertTo-Json Copy-Item Export-ScheduledTask ForEach-
 Get-FileHash Get-Item Get-ItemProperty Get-NetTCPConnection Get-Printer Get-Process Get-PSDrive Get-ScheduledTask Get-Variable
 Invoke-CimMethod Join-Path New-CimInstance New-Item New-Object New-ScheduledTaskAction New-ScheduledTaskPrincipal New-ScheduledTaskSettingsSet
 New-ScheduledTaskTrigger New-TimeSpan Out-Null Register-ScheduledTask Remove-Item Remove-ItemProperty Set-Acl Set-ItemProperty
-Set-StrictMode Split-Path Start-Process Start-ScheduledTask Start-Service Start-Sleep Stop-Process Test-Path
+Select-Object Set-StrictMode Split-Path Start-Process Start-ScheduledTask Start-Service Start-Sleep Stop-Process Test-Path
 Unregister-ScheduledTask Where-Object Write-Host
 C:\Windows\System32\curl.exe C:\Windows\System32\msiexec.exe C:\Windows\System32\reg.exe C:\Windows\System32\sc.exe
 '@ -split '\s+' | Where-Object { $_ }
@@ -387,8 +387,9 @@ function Wait-Msi([string]$Arguments, [int]$Seconds = 120) {
 }
 # -Settle: only to make Windows undo what a power cut interrupted. Its result
 # does not matter; what is on the disk afterwards does.
-function Invoke-Msi([ValidateSet('install', 'remove', 'previous')][string]$Operation, [switch]$Settle) {
+function Invoke-Msi([ValidateSet('install', 'remove', 'previous')][string]$Operation, [switch]$Settle, [switch]$Listing) {
     if ($Operation -eq 'install') { Assert-Kit }
+    if ($Listing -and (Get-PrintService)) { throw 'There is a service.' }
     # What a cut left half created: the package refuses a service that is not on
     # Windows' list, and cannot replace a file that is running.
     if ($Operation -ne 'remove' -and (Get-PrintService) -and !@(Get-Registration | Where-Object { [version]$_.Version -ge [version]'0.2.0' }).Count) {
@@ -401,6 +402,8 @@ function Invoke-Msi([ValidateSet('install', 'remove', 'previous')][string]$Opera
         # By its registration: it works even without our own package.
         'remove' { "/x $(@(Get-Registration | Where-Object { [version]$_.Version -ge [version]'0.2.0' })[0].Code)" }
     }
+    # Only files older than its own, and never close a program that uses them.
+    if ($Listing) { $target += ' REINSTALLMODE=omus MSIRESTARTMANAGERCONTROL=Disable' }
     $log = Join-Path $SetupRoot "$Operation.msi.log"
     $code = Wait-Msi "$target /qn /norestart /l*! `"$log`"" (Get-MsiLimit $Operation)
     Write-SetupLog "msi-$Operation-$code"
@@ -636,6 +639,23 @@ function Repair-OldProgram($State) {
 # After the previous program is open: this reads thousands of keys.
 function Remove-NewRegistration {
     foreach ($row in @(Get-Registration | Where-Object { [version]$_.Version -ge [version]'0.2.0' })) { Remove-Registration $row.Code }
+}
+# The new program prints and an older one is still on the list, with the same
+# file. Uninstalling that one from the list would delete the program.
+function Remove-OtherRegistration($State) {
+    foreach ($row in @(Get-Registration | Where-Object { [version]$_.Version -lt [version]'0.2.0' })) {
+        Write-SetupLog "older-version-off-the-list $($row.Version)"
+        Remove-Registration $row.Code
+    }
+}
+# Put the previous version back on Windows' list by its own package, while it
+# prints. The file is already the same one: Windows may not touch it, close it
+# or leave it to be replaced at the next start.
+function Restore-Listing($State) {
+    if (Test-PreviousRegistered $State.Before) { return }
+    # With something pending, Windows would first undo it.
+    if ((Test-Leftover $State) -or (Get-InstallerState) -eq 'busy') { throw 'Something else is pending. It prints without being on the list.' }
+    Invoke-Msi 'previous' -Listing
 }
 # Windows writes a product code in its own order in some places.
 function ConvertTo-Packed([string]$Code) {

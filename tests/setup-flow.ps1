@@ -26,7 +26,7 @@ function New-Shop([string]$Kind = 'legacy', [string]$Version = '0.1.9', [bool]$P
         desktop = ($Kind -eq 'legacy'); running = ($Kind -eq 'service'); msiexec = $false; notice = $null
         # The scenario.
         version = $Version; paired = $Paired; healthy = $true; signedIn = $true; settles = $true; busy = $false
-        steps = 0; cutAt = 0; dark = $false; fault = ''; faultOnce = $false; throwAt = 0; fullAfter = ''; provable = $true; stranger = ''; strangerUndo = $false; watch = $false; log = @(); two = $false; trace = @()
+        steps = 0; cutAt = 0; dark = $false; fault = ''; faultOnce = $false; throwAt = 0; fullAfter = ''; provable = $true; missed = @(); windows = $true; stranger = ''; strangerUndo = $false; watch = $false; log = @(); two = $false; trace = @()
     }
 }
 function Light { if ($shop.dark) { throw [PowerCut]::new() } }
@@ -106,7 +106,11 @@ function Invoke-Msi([string]$Operation, [switch]$Settle) {
         # What Windows does with an interrupted installation is proved in the
         # lab. Here both answers must end well: it undoes it, or it refuses.
         if (!$shop.settles) { if ($Settle) { return }; throw "Windows Installer: $Operation 1603" }
+        $listed = $shop.reg
         Change 'settle' { Undo-Package-Windows }
+        # Windows looks for older versions before it undoes: this one is missed
+        # and both end on its list (fifth run, 31 Dec 2026).
+        if ($Operation -eq 'install' -and !$listed.Count) { $shop.missed = @($shop.reg | Where-Object { $_ -ne 'new' }) }
     }
     if ($Operation -eq 'previous' -and $shop.saved -in $shop.reg) { return }
     # A service that is not on Windows' list: the package would refuse it.
@@ -114,7 +118,7 @@ function Invoke-Msi([string]$Operation, [switch]$Settle) {
     # Windows does nothing for a product that it already believes installed.
     if ($Operation -eq 'install' -and 'new' -in $shop.reg) { return }
     if ($Operation -eq 'remove' -and 'new' -notin $shop.reg) { throw 'Windows Installer: remove 1605' }
-    try { Invoke-Package $Operation } catch { if ($shop.dark -or !$Settle) { throw } }
+    try { Invoke-Package $Operation; $shop.reg = @(@($shop.missed) + $shop.reg | Select-Object -Unique) } catch { if ($shop.dark -or !$Settle) { throw } } finally { $shop.missed = @() }
 }
 
 # ---- machine.ps1, pretended -------------------------------------------------
@@ -170,6 +174,8 @@ function Repair-OldProgram($State) {
     Change 'hand-file' { $shop.file = $shop.exeCopy }
     Change 'hand-owner' { $shop.acl = 'cashier' }
 }
+function Restore-Listing($State) { Light; if (($State.Before.File) -in $shop.reg) { return }; if ($shop.inProgress -or $shop.strangerUndo -or $shop.stranger -eq 'working' -or !$shop.windows) { throw 'pending' }; Change 'listing' { $shop.reg = @($shop.saved) + $shop.reg } }
+function Remove-OtherRegistration($State) { Light; if (@($shop.reg | Where-Object { $_ -ne 'new' }).Count) { Change 'other-registration' { $shop.reg = @('new') } } }
 function Remove-NewRegistration { Change 'hand-registration' { $shop.reg = @($shop.reg | Where-Object { $_ -ne 'new' }) } }
 function Assert-ServiceHealthy($Version, $Paired) {
     Light
@@ -241,7 +247,7 @@ Check ((Invoke-Setup) -eq 'returned' -and (Assert-SomebodyPrints 'earlier servic
 # Every named step fails for ever, forward and on the way back.
 $faults = 'state', 'copy', 'history-copy', 'history', 'task', 'untask', 'notice', 'quiet', 'close', 'old-start', 'old-start-back', 'settle',
     'install-begin', 'install-copy', 'install-owner', 'install-start', 'install-commit',
-    'remove-begin', 'remove-owner', 'remove-commit', 'previous-begin', 'previous-copy', 'previous-commit', 'hand-rollback', 'hand-service', 'hand-registration', 'loose'
+    'remove-begin', 'remove-owner', 'remove-commit', 'previous-begin', 'previous-copy', 'previous-commit', 'hand-rollback', 'hand-service', 'hand-registration', 'listing', 'other-registration', 'loose'
 foreach ($healthy in $true, $false) {
     foreach ($fault in $faults) {
         New-Shop; $shop.healthy = $healthy; $shop.fault = $fault
@@ -292,6 +298,9 @@ foreach ($healthy in $true, $false) { foreach ($settles in $true, $false) { fore
         $script:shop = $today
         # What prints is also what Windows has on its list.
         if ($settles) { Check ((Get-Who) -ne 'new' -or 'new' -in $shop.reg) "cut $at ($where): a service that nobody could update" }
+        # By every road the shop ends the same: on Windows' list, what prints.
+        $listed = $shop.reg -join ','
+        if ($signedIn) { Check ($listed -eq $(if ($shop.file -eq 'new') { 'new' } else { 'old' })) "cut $at ($where) settles=${settles}: Windows lists «$listed» and $($shop.file) prints, log=$($shop.log -join ' / ')" }
         # Running the installer again always works.
         if ($healthy -and $signedIn) {
             $shop.settles = $true
@@ -366,9 +375,9 @@ New-Shop; [void](Invoke-Setup); $shop.fault = 'quiet'
 try { Invoke-GoBack; throw 'accepted' } catch { Check ($_.Exception.Message -eq 'Printers are busy.') }
 Check ((Assert-SomebodyPrints 'go back while printing') -eq 'new' -and (Read-State).Phase -eq 'done')
 # Windows Installer refuses everything: by hand, and later the installer works again.
-New-Shop; [void](Invoke-Setup); $shop.fault = 'remove-begin'
+New-Shop; [void](Invoke-Setup); $shop.fault = 'remove-begin'; $shop.windows = $false
 Check ((Invoke-GoBack) -eq 'returned' -and (Assert-SomebodyPrints 'go back by hand') -eq 'old')
-$shop.fault = ''
+$shop.fault = ''; $shop.windows = $true
 Check ((Invoke-Setup) -eq 'done' -and (Assert-SomebodyPrints 'again after by hand') -eq 'new')
 $back = 0
 foreach ($settles in $true, $false) {

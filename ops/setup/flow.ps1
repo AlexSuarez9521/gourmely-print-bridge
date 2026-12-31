@@ -30,6 +30,7 @@ function Complete-Setup($State) {
     # The power can also go when everything was in place, before Windows closed
     # its own books. It prints, so nobody may undo it tomorrow.
     Try-Step 'hand-rollback' { Remove-Rollback $State }
+    Try-Step 'other-registration' { Remove-OtherRegistration $State }
     Try-Step 'old-start' { Remove-OldStart }
     Set-Notice 'listo'
     Complete-Task $State
@@ -63,6 +64,8 @@ function Undo-Setup($State) {
         # It prints again. Now what can be slow, so that the installer works later.
         Try-Step 'hand-rollback' { Remove-Rollback $State }
         Try-Step 'registration' { Remove-NewRegistration }
+        Try-Step 'listing' { Restore-Listing $State }
+        Restore-OldProgram $before
         Try-Step 'check' {
             $now = Get-Edition
             if ($now.Kind -ne 'legacy' -or $now.Version -ne $before.Version) { throw "Windows shows $($now.Kind) $($now.Version)" }
@@ -142,6 +145,9 @@ function Invoke-Resume {
         # once, go forward: the new program prints without anybody signing in.
         Try-Step 'finish' {
             Set-Phase $state 'finishing'
+            # Windows looks for older versions before it undoes what the cut left,
+            # so it missed 0.1.9 and listed both. Undo first, then install.
+            if (Test-Leftover $state) { Try-Step 'settle' { Invoke-Msi 'previous' -Settle } }
             Invoke-Msi 'install'
         }
     }

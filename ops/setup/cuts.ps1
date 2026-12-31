@@ -114,11 +114,11 @@ function Invoke-Cut([string]$Name, [scriptblock]$When, [string]$Extra = '') {
     $ended = !(Get-ScheduledTask -TaskName 'GourmelyPrint Setup' -ErrorAction SilentlyContinue)
     $last = Get-Who
     $ticket = if ($last) { Test-Ticket } else { '' }
-    # What prints is also what Windows has on its list, or it could never be updated.
-    $listed = @(Kinds).Count -eq 1 -and ($last -eq 'new') -eq (@(Kinds)[0] -like '0.2.*')
+    # By every road the shop ends like after a normal installation.
+    $different = if ($last) { @(Compare-Footprint $(if ($last -eq 'new') { $footprintNew } else { $footprintOld })) } else { @() }
+    foreach ($line in $different) { Say "different from a normal one, $line" }
     # A state that nobody saw is a cut after the end: it still has to print.
-    $ok = $ended -and !$two -and $last -in 'old', 'new' -and $first -le 60 -and $who -and $ticket -eq 'one ticket'
-    if (!$listed) { Say "note: Windows lists [$(@(Kinds) -join ', ')] and «$last» prints" }
+    $ok = $ended -and !$two -and $last -in 'old', 'new' -and $first -le 60 -and $who -and $ticket -eq 'one ticket' -and !$different.Count
     if (!$ok) { Show-Log }
     $row = [pscustomobject]@{ Cut = "$Name$(if (!$hit) { ' (not seen)' })"; Left = $left; Prints = "$last, $ticket"; After = "$first s"; Ended = "$ended $(Phase)"; Ok = $ok }
     $table.Add($row)
@@ -130,12 +130,25 @@ function Invoke-Again([string]$Name) {
     if (!$p.WaitForExit(600000)) { throw 'The second run did not finish' }
     foreach ($i in 1..20) { $who = Get-Who; if ($who) { break }; Start-Sleep -Seconds 1 }
     $ticket = Test-Ticket
-    $ok = $p.ExitCode -eq 0 -and $who -eq 'new' -and $ticket -eq 'one ticket' -and @(Kinds).Count -eq 1
+    UserPrograms | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+    $different = @(Compare-Footprint $footprintNew)
+    foreach ($line in $different) { Say "second run, different from a normal one, $line" }
+    $ok = $p.ExitCode -eq 0 -and $who -eq 'new' -and $ticket -eq 'one ticket' -and !$different.Count
     if (!$ok) { Show-Log }
     $table.Add([pscustomobject]@{ Cut = "$Name, then again"; Left = ''; Prints = $who; After = ''; Ended = "exit $($p.ExitCode)"; Ok = $ok })
     Say "second run: exit $($p.ExitCode), prints «$who», ok=$ok"
     UserPrograms | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 }
+
+# What a normal installation over 0.1.9 leaves on this computer.
+New-Shop $Legacy -Unpaired
+Invoke-SetupHere 0
+UserPrograms | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+if ((Get-Who) -ne 'new' -or (Test-Ticket) -ne 'one ticket') { Show-Log; throw 'The normal installation is not right' }
+$footprintNew = @(Get-Footprint)
+Say 'a normal installation leaves:'
+$footprintNew | ForEach-Object { Write-Host "    $_" }
+Reset-Computer
 
 # One broken row must not hide the others.
 $dirty = $false

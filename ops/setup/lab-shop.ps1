@@ -151,11 +151,13 @@ function New-Shop([string]$Package, [switch]$Unpaired) {
     [void](Register-ScheduledTask -TaskName 'GourmelyPrint Bridge' -Action $action -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $sid))
     $script:before = @{ exe = (Get-FileHash $exe).Hash; config = (Get-FileHash $config).Hash }
     [void](Start-Process $exe -PassThru)
+    $script:footprintOld = $null
     $listening = $false
     foreach ($i in 1..120) { if (Get-NetTCPConnection -State Listen -LocalPort 8181 -ErrorAction SilentlyContinue) { $listening = $true; break }; Start-Sleep -Milliseconds 500 }
     if (!$listening) { throw 'The previous program does not listen' }
     $ticket = Test-Ticket
     if ($ticket -ne 'one ticket') { throw "THE LAB IS WRONG, or this version does not print here: untouched previous program, $ticket" }
+    $script:footprintOld = @(Get-Footprint)
     Set-Quiet
 }
 # The last ticket was two minutes ago.
@@ -205,6 +207,30 @@ function Get-Who {
     $second = @(UserPrograms).Count - [int](@($who) -contains 'old')
     if (@($who) -contains 'old' -and $second -gt 0) { $who = @($who) + 'old' }
     @($who) -join '+'
+}
+# Everything that an installation leaves on the computer. By every road the shop
+# has to end with the same.
+function Get-Footprint {
+    $service = Get-CimInstance Win32_Service -Filter "Name='GourmelyPrint'"
+    if ($service) { "service $($service.State) $($service.StartMode) $($service.StartName) $($service.PathName)" } else { 'no service' }
+    "listed $(@(Kinds) -join ', ')"
+    "file $([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileVersion) $((Get-FileHash $exe).Hash.Substring(0, 8))"
+    "station $((Get-Acl $data).Sddl -replace '^.*?D:', '') $((Get-Acl $config).Sddl -replace '^.*?D:', '')"
+    "logon entry $(Test-RunEntry)"
+    "tasks $(@(Tasks | Sort-Object) -join ', ')"
+    foreach ($place in "$env:ProgramData\Microsoft\Windows\Start Menu", "$env:APPDATA\Microsoft\Windows\Start Menu", "$env:PUBLIC\Desktop", "$env:USERPROFILE\Desktop") {
+        Get-ChildItem $place -Recurse -Filter '*Gourmely*' -ErrorAction SilentlyContinue | Sort-Object FullName | ForEach-Object { "shortcut $($_.FullName)" }
+    }
+    foreach ($name in 'ServiceProduct', 'PreviousPrincipal') {
+        $found = @(Get-ChildItem 'HKLM:\SOFTWARE\GourmelyPrint' -ErrorAction SilentlyContinue | Where-Object { $_.GetValue($name) }).Count
+        "mark $name $found"
+    }
+    $pending = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction SilentlyContinue)
+    "at the next start $(@($pending | ForEach-Object { $_.PendingFileRenameOperations } | Where-Object { $_ -like '*GourmelyPrint Bridge*' }).Count)"
+    "undo scripts $(@(Get-Rollback).Count)"
+}
+function Compare-Footprint([string[]]$Normal) {
+    @(Compare-Object $Normal @(Get-Footprint) | ForEach-Object { "$(if ($_.SideIndicator -eq '<=') { 'missing' } else { 'extra' }): $($_.InputObject)" })
 }
 # And the proof: one ticket handed to Windows, once. The queue is paused and its
 # port is a closed one of this computer, so the job stays there to be counted.
