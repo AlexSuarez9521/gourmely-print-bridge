@@ -74,8 +74,9 @@ are `node --test tests/service-msi.test.mjs tests/trial-channel.test.mjs`.
 `build.ps1 -Wix <tools-directory> -Exe <release-print-bridge.exe> -OutputDirectory <existing-directory>`
 writes `service.msi`. Use only the Windows release binary. The product family
 comes from `tauri inspect wix-upgrade-code`. The service runs with
-`--service`; the Start menu shortcut passes `--status` and opens a window that
-closes by itself after one minute. Without arguments, as the logon entry of
+`--service`; one Start menu shortcut passes `--status` and opens a window that
+closes by itself after one minute, the other passes `--connect` and lets an
+administrator type the code of a station. Without arguments, as the logon entry of
 0.1.9 starts it, the program shows nothing unless the service stays down.
 Setup refuses a running desktop. After SCM registration, setup runs
 `service-transfer` before startup when moving from the legacy desktop. Only a fresh install gets

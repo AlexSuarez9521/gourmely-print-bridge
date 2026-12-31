@@ -12,6 +12,7 @@ package cannot retrofit that action into an earlier cached MSI.
    guard before `InstallValidate`. It requires the running SCM supervisor and
    one engine, both in session zero under the service SID. A viewer, another
    bridge, busy or unknown queues, or an eight-second timeout abort setup.
+   Jobs that nobody has touched for an hour do not count as busy.
    [Process enumeration](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsenumerateprocessesw)
    across accounts requires an administrator. Only then does setup reach
    [RemoveExistingProducts](https://learn.microsoft.com/en-us/windows/win32/msi/removeexistingproducts-action)

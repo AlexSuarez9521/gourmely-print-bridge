@@ -36,8 +36,10 @@ This is safe, and here is the precise reasoning:
    `localhost.qz.io` the same way) to get a clean, popup-free secure
    WebSocket to a local service.
 
-The certificate is rotated every 60 days by
-`.github/workflows/cert-renew.yml`. See [ops/README.md](ops/README.md).
+`.github/workflows/cert-renew.yml` renews the certificate during its last 45
+days. See [ops/README.md](ops/README.md). A public authority must revoke a
+certificate when somebody reports its private key as public, so printing never
+depends on it: see [ops/decisions-0.2.md](ops/decisions-0.2.md).
 
 ## What is NOT in this repo
 
@@ -45,8 +47,8 @@ The certificate is rotated every 60 days by
 - No Cloudflare token, no GitHub PAT — those live only in repo Actions
   secrets and are never printed in logs.
 - No Tauri updater **private** signing key — only the public half is in
-  `tauri.conf.json`. The private key is held offline and injected into
-  CI via the `TAURI_SIGNING_PRIVATE_KEY` secret at release time.
+  `tauri.conf.json`. The private key is held offline and, in CI,
+  only inside the environment `release`, which waits for a person.
 
 ## Telemetry
 

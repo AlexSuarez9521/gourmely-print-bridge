@@ -59,9 +59,9 @@ the embedded certificate. See `src-tauri/src/tls_material.rs`.
 GitHub Actions checks `.github/workflows/cert-renew.yml` every Monday at
 03:00 UTC and issues only when the embedded certificate has at most 45 days
 left. The workflow creates a PR; it does **not** publish a new bridge. For the
-certificate expiring 2026-12-30 08:41 UTC, the first scheduled check inside
-that window is 2026-11-16. The 30-day CI gate requires a replacement before
-approximately 2026-11-30; allow time for review and the owner's release.
+certificate expiring 2027-03-21 09:14 UTC, the first scheduled check inside
+that window is 2027-02-08. The 30-day CI gate requires a replacement before
+approximately 2027-02-19.
 The workflow:
 
 1. Installs certbot + `python3-certbot-dns-cloudflare` on the runner.
@@ -70,18 +70,19 @@ The workflow:
 4. Bumps the patch version in `tauri.conf.json` + `Cargo.toml`.
 5. Opens a PR against `main`.
 
-After review, obtain explicit owner approval before merging the PR and creating
-the `v<new-version>` tag. The tag triggers `release.yml`, which publishes the
-release automatically; there is no separate promotion gate. The owner verifies
-the published signed MSI and updater artifacts afterward. This procedure only
-documents those operations; work on bridge v0.1.7 does not authorize them.
+Merging the PR starts `service-feed.yml`: it tests and builds the engine with
+the new certificate and waits for one approval of the environment `release`.
+After that approval every listed station updates by itself in its quiet hours.
+Never create a tag. See [publishing.md](publishing.md). An installed 0.1.x does
+not receive it: 0.1.7 stops accepting direct printing on 15 January 2027 and
+0.1.9 on 21 March 2027 unless they are upgraded to 0.2.x.
 
 ### Required repo secrets
 
 | Secret                     | Purpose                         | Scope                                                                                                                                   |
 | -------------------------- | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | `CLOUDFLARE_DNS_API_TOKEN` | DNS-01 challenge                | `Zone:Read` + `DNS:Edit` limited to the `busticco.com` zone                                                                             |
-| ~~`CERT_RENEWAL_PR_TOKEN`~~ | **No longer used** — removed 2026-07-30 | It was a PAT, it expired silently, and because the secret still existed the `\|\|` fallback never fired: checkout failed with `could not read Username` and the renewal never ran. The workflow now uses `GITHUB_TOKEN`, which cannot expire. The cost is that the renewal PR does not trigger `ci.yml`; dispatch it by hand on that PR if you want the check, and `release.yml` compiles everything from the tag anyway |
+| ~~`CERT_RENEWAL_PR_TOKEN`~~ | **No longer used** — removed 2026-07-30 | It was a PAT, it expired silently, and because the secret still existed the `\|\|` fallback never fired: checkout failed with `could not read Username` and the renewal never ran. The workflow now uses `GITHUB_TOKEN`, which cannot expire. The cost is that the renewal PR does not trigger `ci.yml`; dispatch it by hand on that PR if you want the check; `service-feed.yml` tests and compiles everything after the merge anyway |
 
 Set these under **Settings → Secrets and variables → Actions**.
 
@@ -106,7 +107,7 @@ propagation after changes.
    / `cargo fmt --all -- --check`. Because a `GITHUB_TOKEN`-authored PR does not
    automatically trigger CI, dispatch `ci.yml` on the PR branch and require
    its Windows TLS and release-metadata checks to pass.
-4. The owner decides whether and when to merge, tag, publish, and install.
+4. The owner decides whether and when to merge, approve and install.
    Record the published version and date; do not count certificate issuance
    or PR creation as completed protection for a fresh installation.
 5. If the renewal path fails, escalate before the 30-day gate. Disk PEM
@@ -149,8 +150,8 @@ sudo chown "$(id -u):$(id -g)" src-tauri/certs/*.pem
 ```
 
 Bump `version` in both `src-tauri/tauri.conf.json` and `Cargo.toml`,
-commit on a feature branch, open a PR to `main`, then tag the merged
-commit to trigger the release pipeline.
+commit on a feature branch and open a PR to `main`. The merge starts
+`service-feed.yml`, as above.
 
 ## Security notes
 

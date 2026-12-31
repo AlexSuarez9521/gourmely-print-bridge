@@ -160,30 +160,13 @@ npm run test:version
 
 ## Releases (maintainers)
 
-`.github/workflows/release.yml` builds and publishes the MSI on every
-`v*` tag (or manually via workflow dispatch). It signs the MSI for the
-Tauri auto-updater and publishes a GitHub Release with a stable-named
-asset (`GourmelyPrint-Bridge-setup.msi`). The dashboard download button
-and the updater both use the permanent `/releases/latest/download/` URL,
-so customers always get the newest build from a single direct-download
-link — they never browse this repo.
+There is no tag release any more. Since 0.2.0 the program that prints is a
+Windows service with its own package, and the old release process would offer
+every 0.1.x a program that does not print.
 
-```bash
-# 1. Bump Tauri/Cargo metadata with ops/bump-version.py --set X.Y.Z;
-#    bump package.json with npm pkg set version=X.Y.Z and refresh package-lock.json.
-#    Confirm all six version values with npm run test:version.
-# 2. Commit + merge to main
-# 3. Tag + push:
-git tag v0.1.1
-git push origin v0.1.1
-# 4. Watch Actions → "Release"
-```
-
-The Let's Encrypt cert is rotated automatically every 60 days by
-`.github/workflows/cert-renew.yml` — see [ops/README.md](ops/README.md).
-
-Code signing (to remove the Windows SmartScreen prompt) activates
-automatically once the `WINDOWS_CODE_SIGN_PFX_BASE64` secret is set.
+- [Install or upgrade a shop](ops/setup/README.md): one installer, once.
+- [Sign and update installed shops](ops/publishing.md): approval, stages, stop, certificate.
+- [Open decisions, with prices and sources](ops/decisions-0.2.md).
 
 ## Security
 

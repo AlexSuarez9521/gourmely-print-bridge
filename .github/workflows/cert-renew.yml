@@ -2,10 +2,9 @@ name: Cert Renewal
 
 # Renews the Let's Encrypt cert for localhost.gourmelyhub.busticco.com,
 # embeds the new pem files in src-tauri/certs/, bumps the patch version,
-# and opens a pull request against main. Merging the PR + tagging
-# `v<new-version>` re-triggers the release pipeline so every customer
-# gets the new cert via the next installer update (or the Tauri
-# auto-updater).
+# and opens a pull request against main. Merging it starts «Update the shops»
+# (service-feed.yml), which builds the engine with the new certificate and waits
+# for ONE approval before offering it to the stations. No tag, no visit.
 #
 # Let's Encrypt certs are valid 90 days. Weekly checks in the final 45 days
 # allow repeated issuance attempts before the 30-day publication gate fails.
@@ -77,7 +76,7 @@ jobs:
       # Accepted trade-off: a PR opened with GITHUB_TOKEN does not trigger other
       # workflows, so ci.yml will not run on the renewal PR. That PR only changes
       # two .pem files and the version; whoever merges it can dispatch CI by hand,
-      # and release.yml compiles everything from the tag right after.
+      # and service-feed.yml tests and compiles everything after the merge.
       - name: Checkout
         uses: actions/checkout@v6
         with:
@@ -209,7 +208,7 @@ jobs:
             - New cert lives at `src-tauri/certs/`
             - Bridge version bumped: `${{ steps.bump.outputs.old }}` → `${{ steps.bump.outputs.new }}`
 
-            After merge: tag `v${{ steps.bump.outputs.new }}` to trigger the release pipeline so every customer gets the new cert in the next installer / auto-update.
+            After merge: approve the environment `release` in the run «Update the shops». Every listed station then installs it by itself in its quiet hours. **Do not create a tag.**
           labels: |
             automated
 
