@@ -40,8 +40,14 @@ function Write-Whole([string]$Path, [string]$Text) {
     $bytes = [Text.Encoding]::UTF8.GetBytes($Text)
     $file = [IO.File]::Open("$Path.new", 'Create', 'Write', 'None')
     try { $file.Write($bytes, 0, $bytes.Length); $file.Flush($true) } finally { $file.Dispose() }
-    if ([IO.File]::Exists($Path)) { [IO.File]::Replace("$Path.new", $Path, [NullString]::Value) }
-    else { [IO.File]::Move("$Path.new", $Path) }
+    # An antivirus can hold the file for a moment.
+    for ($i = 1; ; $i++) {
+        try {
+            if ([IO.File]::Exists($Path)) { [IO.File]::Replace("$Path.new", $Path, [NullString]::Value) }
+            else { [IO.File]::Move("$Path.new", $Path) }
+            return
+        } catch { if ($i -ge 10) { throw }; Start-Sleep -Milliseconds 200 }
+    }
 }
 function Save-State($State) {
     $text = $State | ConvertTo-Json -Depth 5 -Compress
@@ -479,6 +485,37 @@ function Repair-OldProgram($Before) {
             Remove-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\GourmelyPrint\Migration' -Name PreviousPrincipal -ErrorAction SilentlyContinue
         }
     }
+    Try-Step 'hand-registration' {
+        foreach ($row in @(Get-Registration | Where-Object { [version]$_.Version -ge [version]'0.2.0' })) { Remove-Registration $row.Code }
+        # Its own mark: with it and without a service, the package refuses.
+        Remove-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\GourmelyPrint\Installer' -Name ServiceProduct -ErrorAction SilentlyContinue
+    }
+}
+# Windows writes a product code in its own order in some places.
+function ConvertTo-Packed([string]$Code) {
+    $parts = $Code.Trim('{}').ToUpperInvariant().Split('-')
+    $turn = { param($text) $letters = $text.ToCharArray(); [array]::Reverse($letters); -join $letters }
+    $pairs = { param($text) -join (0..($text.Length / 2 - 1) | ForEach-Object { & $turn $text.Substring($_ * 2, 2) }) }
+    (& $turn $parts[0]) + (& $turn $parts[1]) + (& $turn $parts[2]) + (& $pairs $parts[3]) + (& $pairs $parts[4])
+}
+# Only after returning by hand. While Windows believes that the new program is
+# installed, installing it again would do nothing at all.
+function Remove-Registration([string]$Code) {
+    if ($Code -notmatch '^\{[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}$') { throw 'Unexpected product code.' }
+    $packed = ConvertTo-Packed $Code
+    $family = ConvertTo-Packed '{12baec8a-ee4c-5a9a-ab76-9574525c0beb}'
+    $machine = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData\S-1-5-18'
+    foreach ($path in "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$Code", "HKLM:\SOFTWARE\Classes\Installer\Products\$packed",
+        "HKLM:\SOFTWARE\Classes\Installer\Features\$packed", "$machine\Products\$packed") {
+        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
+    }
+    foreach ($path in "HKLM:\SOFTWARE\Classes\Installer\UpgradeCodes\$family", "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UpgradeCodes\$family") {
+        if (Test-Path -LiteralPath $path) { Remove-ItemProperty -LiteralPath $path -Name $packed -ErrorAction SilentlyContinue }
+    }
+    foreach ($component in @(Get-ChildItem "$machine\Components" -ErrorAction SilentlyContinue)) {
+        if ($null -ne $component.GetValue($packed)) { Remove-ItemProperty -LiteralPath $component.PSPath -Name $packed }
+    }
+    Write-SetupLog 'registration-removed'
 }
 function Restore-OldProgram($Before) {
     if (!$Before.Running) { return }

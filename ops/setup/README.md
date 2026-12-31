@@ -20,24 +20,42 @@ The person in the shop sees a full-screen notice, **NO APAGUEN ESTE
 COMPUTADOR**. It closes 12 seconds after the end, when the installer stops
 reporting for four minutes, after 20 minutes in any case, or with Esc.
 
+## The rule
+
+**At any moment, after any failure, one program prints, without anybody at the
+keyboard, and nothing waits for ever.** On the way back the previous program
+opens first; what can be checked or written down comes later and is only
+reported in the log.
+
 ## What it does
 
 1. Refuses before any change: another version, two open sessions, a printer
    shared from another computer (the service has no user, so it cannot see it),
-   a station that is not connected although the server answers, a busy Windows
-   Installer, or less than 500 MB free.
-2. Copies the original package that Windows keeps, extracts it and checks that
-   it holds the very program that is running. Without that proof it stops.
-3. Registers a task that finishes the job, forward or back, after a power cut or
-   a lost remote session. The task disappears at the end. There is no timer that
-   removes a healthy program.
-4. Waits for a quiet minute, closes the old program and installs.
-5. Asks the service through its private pipe: version, station and connection.
-   It waits three minutes. Without internet a service that answers is accepted
-   after 90 seconds; with internet it has to connect.
+   a station that is not connected although the server answers, a task left by
+   the supervised trial, Windows Installer working for another program, or less
+   than 500 MB free. A second double click changes nothing.
+2. Copies the program that is running and the original package that Windows
+   keeps, extracts the package and checks that it holds that very program.
+3. Registers a task that runs at startup and every minute until there is an end,
+   forward or back. There is no timer that removes a healthy program.
+4. Waits for one minute without a ticket, in the queue and in the program's own
+   record (ten minutes at most, then it changes nothing), closes the old program
+   and installs.
+5. Asks the service through its private pipe: version, station, connection and
+   printers. A program that does not answer has 100 seconds; one that answers
+   has three minutes. Without internet it is accepted after 90 seconds. Seeing
+   none of the printers of the computer is a failure.
 6. Healthy: removes the old logon entry and the old tasks, and keeps a copy.
-   Not healthy: removes the service, installs the saved package, checks file,
-   station and history, and opens it for the same user.
+   Not healthy: goes back.
+
+| If this happens | Who prints |
+|---|---|
+| The power goes while Windows Installer works | When it returns, the task finishes the installation once. If that fails, the previous program |
+| Windows Installer refuses or hangs on the way back | The previous program: the installer removes the service, puts the same file back and returns the station to its user by itself |
+| The history or the station does not match | The program that is working; the difference is in `setup.log` |
+| The disk is full, a file of the kit is missing, `state.json` is damaged | The previous program |
+| `-GoBack` with the user signed out | The previous program at the next sign-in; the logon entry is written into that user's registry |
+| Somebody restarts the print spooler | The same program. A ticket from the server waits up to 90 seconds, one from the browser 5 |
 
 `setup.log` in `C:\Program Files\GourmelyPrint Setup` has one line per step.
 Only administrators can read that folder. The service writes `engine.log` and
@@ -59,8 +77,8 @@ folder `GourmelyPrint` of the artifact `definitive-candidate` of a green run.
 1. On this side: compare every file with `SHA256SUMS`, and the package with the
    hash that the lab printed. On the server: till closed, no open orders, no
    print jobs waiting.
-2. Remove the folder and the two tasks of the supervised trial. The installer
-   does not touch them.
+2. The tasks `GourmelyPrint-Trial*` must be gone; the installer refuses if one is
+   left. The old trial folders do nothing and can stay.
 3. Copy the folder and run the remote command. About five minutes.
 4. Exit 0: one paper in CAJA. Restart without signing in: another paper. Look at
    the station in GourmelyHub. That is the end of the visit.
@@ -73,13 +91,16 @@ run of the commit that is going to be installed.
 
 | | This Mac | Windows lab | Only a real shop |
 |---|---|---|---|
-| Power cut before and after every change (46 points) | yes, simulated | one real kill | |
+| A cut at every step, and a second cut during the recovery | simulated, 1526 cuts | 18 real ones, 6 of them going back, and once without Windows Installer (`ops/setup/cuts.ps1`) | pulling the plug |
+| Every step failing for ever, or once | simulated | | |
+| What Windows Installer does with an interrupted installation | both answers simulated | yes, killing it in the middle | |
 | Over 0.1.9, over the published 0.1.7, clean | | yes | |
-| Unhealthy program goes back by itself | simulated | yes | |
-| Return on request | simulated | yes | |
-| Normal user refused by the pipe | | yes | |
-| Station connected with a code | simulated server | simulated server | real server |
-| Desktop reopened in the cashier's session | | only if the machine has a desktop | yes |
+| Unhealthy program goes back by itself; return on request | simulated | yes | |
+| Spooler stopped and started, ticket waiting | simulated | yes | |
+| Logon entry of a signed-out user | | yes, with another user | |
+| Normal user refused by the pipe; station connected with a code | simulated server | simulated server | real server |
+| Previous program reopened in the cashier's session | | yes, if the machine has a desktop | yes |
 | Restart without signing in, real paper | | | seen on 27 and 30 Dec with the lab package |
 
-0.1.8 was never published. The installer accepts it but nobody has tried it.
+Killing processes is not a power cut: data that Windows had not written to the
+disk is not lost in the lab. 0.1.8 was never published; nobody has tried it.

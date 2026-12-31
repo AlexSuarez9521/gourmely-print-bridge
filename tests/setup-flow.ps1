@@ -107,6 +107,8 @@ function Invoke-Msi([string]$Operation, [switch]$Settle) {
         Change 'settle' { Undo-Package-Windows }
     }
     if ($Operation -eq 'previous' -and $shop.saved -in $shop.reg) { return }
+    # Windows does nothing for a product that it already believes installed.
+    if ($Operation -eq 'install' -and 'new' -in $shop.reg) { return }
     if ($Operation -eq 'remove' -and 'new' -notin $shop.reg) { throw 'Windows Installer: remove 1605' }
     try { Invoke-Package $Operation } catch { if ($shop.dark -or !$Settle) { throw } }
 }
@@ -152,6 +154,7 @@ function Repair-OldProgram($Before) {
     Change 'hand-service' { $shop.svc = $false; $shop.running = $false }
     Change 'hand-file' { $shop.file = $shop.exeCopy }
     Change 'hand-owner' { $shop.acl = 'cashier' }
+    Change 'hand-registration' { $shop.reg = @($shop.reg | Where-Object { $_ -ne 'new' }) }
 }
 function Assert-ServiceHealthy($Version, $Paired) {
     Light
@@ -260,7 +263,8 @@ foreach ($healthy in $true, $false) { foreach ($settles in $true, $false) { fore
         Step-Minutes 3
         Check (!$shop.task) "cut $at ($where): the task never ends, log=$($shop.log -join ' / ')"
         # Running the installer again always works.
-        if ($healthy -and $settles -and $signedIn) {
+        if ($healthy -and $signedIn) {
+            $shop.settles = $true
             Check ((Invoke-Setup) -in 'done', 'already') "cut $at ($where): the second run"
             Check ((Assert-SomebodyPrints "second run after $where") -eq 'new')
         }
@@ -299,6 +303,11 @@ foreach ($signedIn in $true, $false) {
 New-Shop; [void](Invoke-Setup); $shop.fault = 'quiet'
 try { Invoke-GoBack; throw 'accepted' } catch { Check ($_.Exception.Message -eq 'Printers are busy.') }
 Check ((Assert-SomebodyPrints 'go back while printing') -eq 'new' -and (Read-State).Phase -eq 'done')
+# Windows Installer refuses everything: by hand, and later the installer works again.
+New-Shop; [void](Invoke-Setup); $shop.fault = 'remove-begin'
+Check ((Invoke-GoBack) -eq 'returned' -and (Assert-SomebodyPrints 'go back by hand') -eq 'old')
+$shop.fault = ''
+Check ((Invoke-Setup) -eq 'done' -and (Assert-SomebodyPrints 'again after by hand') -eq 'new')
 $back = 0
 foreach ($settles in $true, $false) {
     for ($at = 1; ; $at++) {

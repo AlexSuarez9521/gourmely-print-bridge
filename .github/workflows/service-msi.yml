@@ -2,6 +2,8 @@ name: Windows service MSI rehearsal
 on:
   push:
     branches: [lab/m649-combined]
+  # «Update the shops» runs the same rehearsal for a new certificate.
+  workflow_call:
 
 permissions:
   contents: read
@@ -183,6 +185,11 @@ jobs:
           if ($LASTEXITCODE -or !($inventory -match 'test result: ok. 1 passed; 0 failed;')) {
             throw 'Unmarked queue enumeration must pass with an oversized buffer'
           }
+          $spooler = cargo test --release --locked --manifest-path src-tauri/Cargo.toml --lib printer::spooler_tests::hosted_ticket_survives_a_spooler_restart -- --ignored --exact
+          $spooler | Write-Host
+          if ($LASTEXITCODE -or !($spooler -match 'test result: ok. 1 passed; 0 failed;')) {
+            throw 'A ticket must wait for the spooler to come back'
+          }
       - name: Real busy refusal, upgrade, timed return and clean installation
         shell: pwsh
         working-directory: candidate
@@ -203,7 +210,7 @@ jobs:
     needs: packages
     if: github.repository == 'AlexSuarez9521/gourmely-print-bridge'
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
         with:
@@ -251,9 +258,37 @@ jobs:
           retention-days: 2
           path: ${{ runner.temp }}/GourmelyPrint
 
+  # A power cut at every step of the real installation.
+  cuts:
+    needs: packages
+    if: github.repository == 'AlexSuarez9521/gourmely-print-bridge'
+    runs-on: windows-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@v5
+        with:
+          name: lab-packages
+          path: input
+      - name: Who prints one minute after the power is back
+        shell: pwsh
+        env:
+          LAB_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node ops/setup/pack.mjs input/service.msi "$env:RUNNER_TEMP\GourmelyPrint"
+          if ($LASTEXITCODE) { throw 'No kit' }
+          ./ops/setup/cuts.ps1 -Kit "$env:RUNNER_TEMP\GourmelyPrint" -Legacy (Resolve-Path input/legacy.msi).Path
+
   # Only when every rehearsal passed with these very bytes.
   candidate:
-    needs: [busy, updater, packages, msi, setup]
+    needs: [busy, updater, packages, msi, setup, cuts]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

@@ -67,6 +67,14 @@ test('an interrupted installation is told apart from one that is alive', () => {
   assert.equal(machine.match(/InProgress/g).length, 1);
 });
 
+test('a product code is written as Windows Installer writes it', () => {
+  // The example that Microsoft uses for Office: {90120000-0011-0000-0000-0000000FF1CE}.
+  const run = pwsh('-Command', `. ./ops/setup/machine.ps1
+    ConvertTo-Packed '{90120000-0011-0000-0000-0000000FF1CE}'; ConvertTo-Packed '{12baec8a-ee4c-5a9a-ab76-9574525c0beb}'`);
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(run.stdout.trim().split(/\s+/), ['00002109110000000000000000F01FEC', 'A8CEAB21C4EEA9A5BA67594725C5B0BE']);
+});
+
 test('the way back does not need the kit, the history or a readable state', () => {
   const setup = read('ops/setup/setup.ps1');
   assert.match(setup, /if \(!\$Resume -and !\$GoBack\) { Assert-Kit }\ntry { \. "\$SetupRoot\\history\.ps1" } catch/);
