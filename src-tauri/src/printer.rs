@@ -56,6 +56,7 @@ pub const PATIENCE_SERVER: Duration = Duration::from_secs(90);
 const PATIENCE_BROWSER: Duration = Duration::from_secs(5);
 
 // Nothing has been handed to Windows yet, so waiting cannot duplicate paper.
+#[cfg(any(windows, test))]
 fn wait_for_spooler(
     patience: Duration,
     mut running: impl FnMut() -> bool,
