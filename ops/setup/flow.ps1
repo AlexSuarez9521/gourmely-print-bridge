@@ -16,6 +16,14 @@ function Try-Step([string]$Name, [scriptblock]$Action) {
     try { [void](. $Action) } catch { Write-SetupLog "problem-$Name" $_ }
 }
 
+# Usually there is nothing left and the task goes. If another program's work, or
+# some that nobody can tell apart, is still pending, the task stays and watches.
+function Complete-Task($State) {
+    $watch = $false
+    try { $watch = Test-Leftover $State } catch { Write-SetupLog 'problem-leftover' $_; $watch = $true }
+    if ($watch) { Write-SetupLog 'watching'; Try-Step 'watch' { Register-Resume -Watch } }
+    else { Try-Step 'task' { Unregister-Resume } }
+}
 function Complete-Setup($State) {
     # Only a healthy program gets here. Nothing below can take printing down.
     Try-Step 'state' { Set-Phase $State 'done' }
@@ -24,7 +32,7 @@ function Complete-Setup($State) {
     Try-Step 'hand-rollback' { Remove-Rollback $State }
     Try-Step 'old-start' { Remove-OldStart }
     Set-Notice 'listo'
-    Try-Step 'task' { Unregister-Resume }
+    Complete-Task $State
 }
 
 # The normal way back: Windows Installer removes one and installs the other.
@@ -67,7 +75,7 @@ function Undo-Setup($State) {
     }
     Try-Step 'state' { Set-Phase $State 'returned' }
     Set-Notice 'regreso'
-    Try-Step 'task' { Unregister-Resume }
+    Complete-Task $State
 }
 
 function Test-NewProgram($State) {
@@ -112,12 +120,22 @@ function Invoke-Setup {
 # Runs when the computer starts and every minute, until there is an end.
 function Invoke-Resume {
     $state = Read-State
-    if (!$state -or $state.Phase -in 'done', 'returned') { Unregister-Resume; return 'nothing' }
+    if (!$state) { Unregister-Resume; return 'nothing' }
+    if ($state.Phase -in 'done', 'returned') {
+        if (Test-StillRight $state) {
+            if (Test-Leftover $state) { return 'watching' }
+            Unregister-Resume
+            return 'nothing'
+        }
+        # Another installer ran what was left and brought the other program back.
+        Write-SetupLog 'undone-by-another-installer'
+        $state.Phase = if ($state.Phase -eq 'done') { 'installing' } else { 'returning' }
+    }
     Set-AfterCut
     if ((Get-InstallerState) -eq 'busy') {
         # Really alive, and it has a limit.
         if (!(Test-InstallerStuck)) { return 'wait' }
-        Clear-Installer -Now
+        Try-Step 'installer' { Clear-Installer -Now }
     }
     if ($state.Phase -eq 'installing' -and !(Test-NewInstalled $state) -and !(Test-OldRunning)) {
         # The power was cut in the middle and nothing prints. Once, and only

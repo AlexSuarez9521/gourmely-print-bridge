@@ -26,7 +26,7 @@ function New-Shop([string]$Kind = 'legacy', [string]$Version = '0.1.9', [bool]$P
         desktop = ($Kind -eq 'legacy'); running = ($Kind -eq 'service'); msiexec = $false; notice = $null
         # The scenario.
         version = $Version; paired = $Paired; healthy = $true; signedIn = $true; settles = $true; busy = $false
-        steps = 0; cutAt = 0; dark = $false; fault = ''; faultOnce = $false; throwAt = 0; fullAfter = ''; log = @(); two = $false; trace = @()
+        steps = 0; cutAt = 0; dark = $false; fault = ''; faultOnce = $false; throwAt = 0; fullAfter = ''; provable = $true; stranger = ''; strangerUndo = $false; watch = $false; log = @(); two = $false; trace = @()
     }
 }
 function Light { if ($shop.dark) { throw [PowerCut]::new() } }
@@ -101,6 +101,7 @@ function Invoke-Msi([string]$Operation, [switch]$Settle) {
         Check (!$shop.desktop) 'installed over an open program'
         if (!(Test-Path variable:fresh)) { Check $shop.task 'nobody would finish' }
     }
+    if ($shop.stranger -eq 'working') { throw "Windows Installer: $Operation 1618" }
     if ($shop.inProgress) {
         # What Windows does with an interrupted installation is proved in the
         # lab. Here both answers must end well: it undoes it, or it refuses.
@@ -141,24 +142,27 @@ function Read-State { Light; if ($shop.state) { $shop.state | ConvertFrom-Json }
 function Save-Previous($Before) { Change 'copy' { $shop.saved = $shop.file; $shop.exeCopy = $shop.file } }
 function Save-StationCopy($Before) { Change 'history-copy' { } }
 function Assert-StationKept([switch]$Restored) { Light; if ($shop.fault -eq 'history') { throw 'station changed' } }
-function Register-Resume { Change 'task' { $shop.task = $true } }
-function Unregister-Resume { Change 'untask' { $shop.task = $false } }
+function Register-Resume([switch]$Watch) { $on = [bool]$Watch; Change 'task' { $shop.task = $true; $shop.watch = $on } }
+function Unregister-Resume { Change 'untask' { $shop.task = $false; $shop.watch = $false } }
 function Start-Notice($Before) { Change 'notice' { $shop.notice = 'instalando' } }
 function Set-Notice($Text) { if (!$shop.dark) { $shop.notice = $Text } }
 function Wait-PrintersQuiet { Light; if ($shop.fault -eq 'quiet') { throw 'Printers are busy.' } }
-function Get-InstallerState { Light; if ($shop.msiexec) { 'busy' } elseif ($shop.inProgress) { 'suspended' } else { 'idle' } }
+function Get-InstallerState { Light; if ($shop.msiexec -or $shop.stranger -eq 'working') { 'busy' } elseif ($shop.inProgress) { 'suspended' } else { 'idle' } }
 $AfterCut = $false
 function Set-AfterCut { $script:AfterCut = $true }
 function Test-AfterCut { $script:AfterCut }
-function Test-InstallerStuck { Light; $false }
-function Clear-Installer([switch]$Now) { Light; $shop.msiexec = $false }
+function Test-InstallerStuck { Light; $shop.stranger -eq 'working' }
+function Clear-Installer([switch]$Now) { Light; if ($shop.stranger -eq 'working') { throw 'Left alone.' }; $shop.msiexec = $false }
 function Stop-OldProgram($Before) { Change 'close' { $shop.desktop = $false } }
 function Test-OldRunning { Light; $shop.desktop }
 function Test-OldReady($Before) { Light; $shop.file -eq $Before.File -and !$shop.svc -and $shop.acl -eq 'cashier' }
 function Test-NewRegistered($State) { Light; 'new' -in $shop.reg }
 function Test-NewInstalled($State) { $now = Get-Edition; $now.Kind -eq 'service' -and $now.Version -eq $State.Version -and 'new' -in $shop.reg }
 function Test-PreviousRegistered($Before) { Light; $Before.File -in $shop.reg }
-function Remove-Rollback($State) { Light; if ($shop.inProgress) { Change 'hand-rollback' { $shop.inProgress = $false; $shop.undo = $null } } }
+# Ours only when it can be proved. The stranger's is never touched.
+function Test-Leftover($State) { Light; $shop.inProgress -or $shop.strangerUndo }
+function Test-StillRight($State) { if ($State.Phase -eq 'done') { return (Test-NewInstalled $State) }; $State.Before.Kind -ne 'legacy' -or (Test-OldReady $State.Before) }
+function Remove-Rollback($State) { Light; if ($shop.inProgress -and $shop.provable) { Change 'hand-rollback' { $shop.inProgress = $false; $shop.undo = $null } } }
 function Repair-OldProgram($State) {
     $Before = $State.Before
     Remove-Rollback $State
@@ -198,7 +202,11 @@ function Step-Minutes([int]$Minutes) {
 # A day later Windows updates some other program. If our interrupted work was
 # left behind, that installer undoes it now, with the shop open.
 function Assert-Tomorrow([string]$Why) {
-    if ($shop.inProgress) { Undo-Package-Windows }
+    $undone = $shop.inProgress
+    if ($undone) { Undo-Package-Windows }
+    $shop.stranger = ''; $shop.strangerUndo = $false
+    # The watching task runs when that installer ends.
+    if ($undone) { Step-Minutes 1 }
     [void](Assert-SomebodyPrints "$Why, and tomorrow another program is installed")
 }
 function Assert-SomebodyPrints([string]$Why) {
@@ -316,7 +324,38 @@ foreach ($healthy in $true, $false) { foreach ($settles in $true, $false) {
     }
 } }
 
-# ==== 5. Weeks later somebody asks for the previous version ===================
+# ==== 5. Other programs are installed on the same computer ====================
+# A stranger working at that moment, its interrupted work, ours and its own
+# together, and ours when nothing proves whose it is.
+$strangers = 0
+foreach ($scene in 'working', 'leftover', 'both', 'unproved') {
+    foreach ($healthy in $true, $false) { foreach ($signedIn in $true, $false) {
+        for ($at = 1; ; $at++) {
+            New-Shop; $shop.healthy = $healthy; $shop.cutAt = $at
+            try { [void](Invoke-Setup) } catch { }
+            if (!$shop.dark) { break }
+            $where = $shop.trace[-1]
+            $shop.signedIn = $signedIn
+            $shop.provable = $scene -ne 'unproved'
+            if ($scene -in 'working', 'both') { $shop.stranger = 'working' }
+            if ($scene -in 'leftover', 'both') { $shop.strangerUndo = $true }
+            $why = "$scene, cut $at ($where), healthy=$healthy signedIn=$signedIn"
+            Restart-Shop
+            $strangers++
+            [void](Assert-SomebodyPrints $why)
+            Check (($shop.stranger -eq 'working') -eq ($scene -in 'working', 'both')) "$why`: the stranger's installer was stopped"
+            Check ($shop.strangerUndo -eq ($scene -in 'leftover', 'both')) "$why`: the stranger's undo was deleted"
+            Step-Minutes 3
+            # Somebody has to be there on the day on which it is undone.
+            if ($shop.inProgress) { Check ($shop.task) "$why`: something is pending and nobody watches" }
+            Assert-Tomorrow $why
+            Step-Minutes 3
+            Check (!$shop.task) "$why`: it never ends, log=$($shop.log -join ' / ')"
+        }
+    } }
+}
+
+# ==== 6. Weeks later somebody asks for the previous version ===================
 foreach ($signedIn in $true, $false) {
     New-Shop; [void](Invoke-Setup); $shop.signedIn = $signedIn
     Check ((Invoke-GoBack) -eq 'returned' -and $shop.run -and !$shop.task -and $shop.file -eq 'old')
@@ -344,4 +383,4 @@ foreach ($settles in $true, $false) {
     }
 }
 if ($Table) { $rows | Format-Table -AutoSize | Out-String | Write-Host }
-Write-Host "Setup flow passed; $cuts power cuts, $double double cuts, $back cuts going back, $single single faults, $($faults.Count) steps that always fail"
+Write-Host "Setup flow passed; $cuts power cuts, $double double cuts, $back cuts going back, $strangers cuts next to another installer, $single single faults, $($faults.Count) steps that always fail"

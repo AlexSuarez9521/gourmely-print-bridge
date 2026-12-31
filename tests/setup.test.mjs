@@ -78,8 +78,8 @@ test('the installer has no timed return, no network download, no force and no se
   assert.deepEqual(all.match(/stationToken/g).length, 2);
   // The minute-long repetition only exists until the state is final.
   const flow = read('ops/setup/flow.ps1');
-  assert.match(flow, /Set-Phase \$State 'done' }[^}]+Remove-Rollback \$State }[^}]+Remove-OldStart }\s+Set-Notice 'listo'\s+Try-Step 'task' { Unregister-Resume }/);
-  assert.match(flow, /Set-Phase \$State 'returned' }\s+Set-Notice 'regreso'\s+Try-Step 'task' { Unregister-Resume }/);
+  assert.match(flow, /Set-Phase \$State 'done' }[^}]+Remove-Rollback \$State }[^}]+Remove-OldStart }\s+Set-Notice 'listo'\s+Complete-Task \$State/);
+  assert.match(flow, /Set-Phase \$State 'returned' }\s+Set-Notice 'regreso'\s+Complete-Task \$State/);
 });
 
 test('an interrupted installation is told apart from one that is alive', () => {
@@ -93,8 +93,57 @@ test('an interrupted installation is told apart from one that is alive', () => {
   assert.match(machine, /Global\\_MSIExecute/);
   // Nobody may wait for that mark to go away by itself: read once, and removed
   // together with the undo script of this very attempt.
-  assert.equal(machine.match(/InProgress/g).length, 3);
-  assert.match(machine, /\$_\.LastWriteTimeUtc -ge \$since }\)\n    if \(!\$ours\.Count\) { return }/);
+  assert.equal((machine.match(/InProgress/g).length), 4);
+});
+
+test('only what is proved to be ours is stopped or deleted', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'config-'));
+  const run = pwsh('-Command', `. ./ops/setup/machine.ps1
+    $InstallerScripts = '${dir}'; $InstallerBase = 'TestDrive'; $SetupRoot = 'C:\\Program Files\\GourmelyPrint Setup'
+    $script:log = @(); $script:stopped = @(); $script:clients = @(); $script:busy = $false; $script:mark = $null; $script:markGone = $false
+    function Write-SetupLog($Stage) { $script:log += $Stage }
+    function Update-Notice {}; function Start-Sleep {}
+    function Get-InstallerState { if ($script:busy) { 'busy' } else { 'idle' } }
+    function Get-InstallerClients { $script:clients }
+    function Get-CimInstance { [pscustomobject]@{ ProcessId = 900 } }
+    function Stop-Process($Id) { $script:stopped += $Id }
+    function Test-Path($LiteralPath) { $LiteralPath -like '*InProgress' -and $null -ne $script:mark }
+    function Get-Item($LiteralPath) { $key = [pscustomobject]@{}; $key | Add-Member ScriptMethod GetValueNames { @('ProductName') }; $key | Add-Member ScriptMethod GetValue { $script:mark }; $key }
+    $remove = Get-Command Remove-Item -CommandType Cmdlet
+    function Remove-Item($LiteralPath, [switch]$Force, [switch]$Recurse) { if ($LiteralPath -like '*InProgress') { $script:markGone = $true } else { & $remove -LiteralPath $LiteralPath -Force } }
+    function Check($ok) { if (!$ok) { throw "line $($MyInvocation.ScriptLineNumber): $($script:log -join ', ')" } }
+    function Script($Name, $Text, $Encoding) { [IO.File]::WriteAllBytes((Join-Path $InstallerScripts $Name), [byte[]](1,2,3) + $Encoding.GetBytes($Text)) }
+    function Left { @([IO.Directory]::GetFiles($InstallerScripts) | ForEach-Object { [IO.Path]::GetFileName($_) } | Sort-Object) -join ' ' }
+    $utf16 = [Text.Encoding]::Unicode; $ascii = [Text.Encoding]::ASCII
+    $state = New-SetupState '0.2.0' @{}
+    # Another program's leftover, alone.
+    Script 'office.rbs' 'C:\\Program Files\\Office\\excel.exe' $utf16; $mark = 'Microsoft Office'
+    Remove-Rollback $state
+    Check ((Left) -eq 'office.rbs' -and !$markGone -and (Test-Leftover $state) -and ($log -like 'leftover-not-ours*'))
+    # Ours and theirs together, in both ways of writing.
+    Script 'ours1.rbs' 'C:\\Program Files\\GourmelyPrint Bridge\\print-bridge.exe' $utf16
+    Script 'ours2.rbs' 'c:\\program files\\gourmelyprint bridge\\print-bridge.exe' $ascii
+    $mark = 'GourmelyPrint Bridge'
+    Remove-Rollback $state
+    Check ((Left) -eq 'office.rbs' -and $markGone)
+    # A mark of ours is not touched either while Windows is working.
+    $markGone = $false; $busy = $true; Remove-Rollback $state; Check (!$markGone); $busy = $false
+    # From before we started, or a month later: nothing to watch.
+    [IO.File]::SetLastWriteTimeUtc((Join-Path $InstallerScripts 'office.rbs'), [datetime]::UtcNow.AddHours(-2))
+    Check (!(Test-Leftover $state))
+    # Another installation working now: nobody stops it, and nobody waits for it.
+    $busy = $true
+    $theirs = [pscustomobject]@{ ProcessId = 7; CommandLine = 'msiexec /i C:\\Temp\\antivirus.msi /qn' }
+    $ours = [pscustomobject]@{ ProcessId = 8; CommandLine = 'msiexec /i "C:\\Program Files\\GourmelyPrint Setup\\service.msi" /qn' }
+    foreach ($case in @(@($theirs), @($theirs, $ours), @())) {
+      $clients = $case; $refused = $false
+      try { Clear-Installer -Now } catch { $refused = $true }
+      Check ($refused -and !$stopped.Count)
+    }
+    $clients = @($theirs); $clock = [Diagnostics.Stopwatch]::StartNew(); try { Clear-Installer } catch {}; Check ($clock.Elapsed.TotalSeconds -lt 5)
+    # Ours, and only ours, and the Windows process that works for it.
+    $clients = @($ours); Clear-Installer -Now; Check (($stopped -join ' ') -eq '8 900')`);
+  assert.equal(run.status, 0, run.stderr);
 });
 
 test('a product code is written as Windows Installer writes it', () => {

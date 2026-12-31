@@ -8,9 +8,9 @@ if ($env:SystemRoot) { $env:PSModulePath = "$env:SystemRoot\System32\WindowsPowe
 # Everything that the installer calls, also on the way back. It is checked
 # before any change: a step that cannot run is not found halfway.
 $Commands = @'
-Add-Type ConvertFrom-Json ConvertTo-Json Copy-Item Export-ScheduledTask ForEach-Object Get-Acl Get-ChildItem Get-CimInstance Get-Date
+Add-Type ConvertFrom-Json ConvertTo-Json Copy-Item Export-ScheduledTask ForEach-Object Get-Acl Get-ChildItem Get-CimClass Get-CimInstance Get-Date
 Get-FileHash Get-Item Get-ItemProperty Get-NetTCPConnection Get-Printer Get-Process Get-PSDrive Get-ScheduledTask Get-Variable
-Invoke-CimMethod Join-Path New-Item New-Object New-ScheduledTaskAction New-ScheduledTaskPrincipal New-ScheduledTaskSettingsSet
+Invoke-CimMethod Join-Path New-CimInstance New-Item New-Object New-ScheduledTaskAction New-ScheduledTaskPrincipal New-ScheduledTaskSettingsSet
 New-ScheduledTaskTrigger New-TimeSpan Out-Null Register-ScheduledTask Remove-Item Remove-ItemProperty Set-Acl Set-ItemProperty
 Set-StrictMode Split-Path Start-Process Start-ScheduledTask Start-Service Start-Sleep Stop-Process Test-Path
 Unregister-ScheduledTask Where-Object Write-Host
@@ -336,17 +336,31 @@ function Get-InstallerState {
     $starting = @(Get-InstallerClients | Where-Object { $_.CreationDate -gt [datetime]::Now.AddSeconds(-60) }).Count -gt 0
     Resolve-InstallerState (Test-InstallerLock) $starting (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\InProgress')
 }
-# Six minutes since the last step. The slowest till needed 24 seconds.
-function Test-InstallerStuck { (Get-Item -LiteralPath (Join-Path $SetupRoot 'state.json')).LastWriteTime -lt [datetime]::Now.AddMinutes(-6) }
+# Whose is it? Only what we started names our folder. Another program being
+# installed on this computer (Office, an antivirus, a printer) is never ours.
+function Get-InstallerOwner {
+    $clients = @(Get-InstallerClients)
+    if (@($clients | Where-Object { $_.CommandLine -notlike "*$SetupRoot*" }).Count) { return 'other' }
+    if ($clients.Count) { 'ours' } else { 'unknown' }
+}
+# How long to wait for one that is working. Not at all for a stranger's: the
+# way back by hand does not need Windows Installer. Six minutes for ours, whose
+# slowest real one was 24 seconds; a minute and a half if nobody can tell.
+function Test-InstallerStuck {
+    $minutes = switch (Get-InstallerOwner) { 'other' { 0 } 'ours' { 6 } default { 1.5 } }
+    (Get-Item -LiteralPath (Join-Path $SetupRoot 'state.json')).LastWriteTime -lt [datetime]::Now.AddMinutes(-$minutes)
+}
 function Clear-Installer([switch]$Now) {
     $until = [datetime]::Now.AddSeconds($(if ($Now) { 0 } else { 90 }))
-    while ((Get-InstallerState) -eq 'busy' -and [datetime]::Now -lt $until) { Update-Notice; Start-Sleep -Seconds 2 }
+    while ((Get-InstallerState) -eq 'busy' -and (Get-InstallerOwner) -ne 'other' -and [datetime]::Now -lt $until) { Update-Notice; Start-Sleep -Seconds 2 }
     if ((Get-InstallerState) -ne 'busy') { return }
-    # Somebody else's installation is not ours to stop; the way back by hand
-    # does not need Windows Installer.
-    if (@(Get-InstallerClients | Where-Object { $_.CommandLine -notlike "*$SetupRoot*" }).Count) { throw 'Windows is installing another program.' }
+    if ((Get-InstallerOwner) -ne 'ours') { throw 'Windows is installing something that is not proved to be ours. Left alone.' }
+    # Our own process, and Windows' one that works for it at this moment.
     Write-SetupLog 'installer-stopped'
-    Get-Process msiexec -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    $server = Get-CimInstance Win32_Service -Filter "Name='msiserver'"
+    foreach ($id in @(@(Get-InstallerClients) | ForEach-Object { $_.ProcessId }) + @($server | ForEach-Object { $_.ProcessId })) {
+        if ($id) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+    }
     Start-Sleep -Seconds 2
 }
 # While Windows Installer works on the way back, nobody prints. In the lab it
@@ -532,20 +546,58 @@ function Remove-PrintService {
     for ($i = 0; $i -lt 5 -and (Get-PrintService); $i++) { Start-Sleep -Seconds 1 }
 }
 # An interrupted installation leaves a script that undoes it, and the next
-# installer of ANY program runs it: days later it would bring back the new
-# program over the one that prints. Only the scripts of this attempt.
-function Remove-Rollback($State) {
-    $since = New-Object datetime([long]$State.Since, [DateTimeKind]::Utc)
-    $base = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer'
-    $ours = @(Get-ChildItem -LiteralPath 'C:\Config.Msi' -Filter '*.rbs' -Force -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTimeUtc -ge $since })
-    if (!$ours.Count) { return }
-    if ((Get-InstallerState) -eq 'busy') { Clear-Installer -Now }
-    foreach ($script in $ours) {
-        Remove-Item -LiteralPath $script.FullName -Force
-        if (Test-Path -LiteralPath "$base\Rollback\Scripts") { Remove-ItemProperty -LiteralPath "$base\Rollback\Scripts" -Name $script.FullName -ErrorAction SilentlyContinue }
+# installer of ANY program runs it: days later it would bring one program back
+# over the other. Other programs leave the same kind of script in the same
+# folder, and theirs has to stay. The proof is inside: ours names our folder.
+$InstallerScripts = 'C:\Config.Msi'
+$InstallerBase = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer'
+function Test-Ours([byte[]]$Bytes) {
+    $latin = [Text.Encoding]::GetEncoding(28591)
+    $text = $latin.GetString($Bytes)
+    # As plain text and as the two-byte text that Windows also uses.
+    foreach ($name in 'GourmelyPrint Bridge', $latin.GetString([Text.Encoding]::Unicode.GetBytes('GourmelyPrint Bridge'))) {
+        if ($text.IndexOf($name, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
     }
-    if (Test-Path -LiteralPath "$base\InProgress") { Remove-Item -LiteralPath "$base\InProgress" -Recurse -Force }
-    Write-SetupLog "interrupted-installation-forgotten $($ours.Count)"
+    $false
+}
+function Get-Leftover($State) {
+    $since = New-Object datetime([long]$State.Since, [DateTimeKind]::Utc)
+    foreach ($script in @(Get-ChildItem -LiteralPath $InstallerScripts -Filter '*.rbs' -Force -ErrorAction SilentlyContinue)) {
+        if ($script.LastWriteTimeUtc -lt $since) { continue }
+        $ours = $false
+        try {
+            $file = [IO.File]::Open($script.FullName, 'Open', 'Read', 'ReadWrite, Delete')
+            try { $bytes = New-Object byte[] $file.Length; [void]$file.Read($bytes, 0, $bytes.Length) } finally { $file.Dispose() }
+            $ours = Test-Ours $bytes
+        } catch { Write-SetupLog 'leftover-unreadable' $_ }
+        [pscustomobject]@{ Path = $script.FullName; Ours = $ours }
+    }
+}
+function Remove-Rollback($State) {
+    foreach ($script in @(Get-Leftover $State)) {
+        if (!$script.Ours) { Write-SetupLog "leftover-not-ours-left-alone $($script.Path)"; continue }
+        # In use means that Windows is working with it: this fails and it stays.
+        Remove-Item -LiteralPath $script.Path -Force
+        if (Test-Path -LiteralPath "$InstallerBase\Rollback\Scripts") { Remove-ItemProperty -LiteralPath "$InstallerBase\Rollback\Scripts" -Name $script.Path -ErrorAction SilentlyContinue }
+        Write-SetupLog 'interrupted-installation-forgotten'
+    }
+    if (Test-Path -LiteralPath "$InstallerBase\InProgress") {
+        $key = Get-Item -LiteralPath "$InstallerBase\InProgress"
+        $text = @($key.GetValueNames() | ForEach-Object { [string]$key.GetValue($_) }) -join ' '
+        if ((Get-InstallerState) -ne 'busy' -and (Test-Ours ([Text.Encoding]::Unicode.GetBytes($text)))) { Remove-Item -LiteralPath "$InstallerBase\InProgress" -Recurse -Force }
+        else { Write-SetupLog 'installer-mark-not-ours-left-alone' }
+    }
+}
+# Something from these minutes is still there and could not be proved ours. For
+# a month at most, the task stays and looks after every installation.
+function Test-Leftover($State) {
+    if ((New-Object datetime([long]$State.Since, [DateTimeKind]::Utc)) -lt [datetime]::UtcNow.AddDays(-30)) { return $false }
+    @(Get-Leftover $State).Count -gt 0
+}
+# Is what we left still what is there?
+function Test-StillRight($State) {
+    if ($State.Phase -eq 'done') { return (Test-NewInstalled $State) }
+    $State.Before.Kind -ne 'legacy' -or (Test-OldReady $State.Before)
 }
 # Without Windows Installer: remove the service, put the same file back and
 # return the station to its user. Each part is tried even if another fails.
@@ -724,15 +776,24 @@ function Restore-OldStart {
 }
 
 # ---- somebody always finishes -----------------------------------------------
-function Register-Resume {
+function Register-Resume([switch]$Watch) {
     $action = New-ScheduledTaskAction -Execute $PowerShellExe -WorkingDirectory $SetupRoot `
         -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$SetupRoot\setup.ps1`" -Resume"
     $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
     $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -AllowStartIfOnBatteries `
         -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 30)
     $again = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)
-    [void](Register-ScheduledTask -TaskName $ResumeTask -TaskPath '\' -Action $action -Principal $principal -Settings $settings `
-        -Trigger @((New-ScheduledTaskTrigger -AtStartup), $again) -Force)
+    $triggers = @((New-ScheduledTaskTrigger -AtStartup), $again)
+    if ($Watch) {
+        # The moment at which Windows Installer finishes with any program, and
+        # every ten minutes in case that notice does not come.
+        $event = New-CimInstance -CimClass (Get-CimClass -Namespace 'Root/Microsoft/Windows/TaskScheduler' -ClassName MSFT_TaskEventTrigger) -ClientOnly
+        $event.Enabled = $true
+        $event.Subscription = '<QueryList><Query Id="0" Path="Application"><Select Path="Application">*[System[Provider[@Name="MsiInstaller"] and (EventID=1042)]]</Select></Query></QueryList>'
+        $triggers = @((New-ScheduledTaskTrigger -AtStartup), $event,
+            (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(10) -RepetitionInterval (New-TimeSpan -Minutes 10)))
+    }
+    [void](Register-ScheduledTask -TaskName $ResumeTask -TaskPath '\' -Action $action -Principal $principal -Settings $settings -Trigger $triggers -Force)
     if (!(Get-ScheduledTask -TaskName $ResumeTask -TaskPath '\')) { throw 'No task to finish the installation.' }
 }
 function Unregister-Resume {
