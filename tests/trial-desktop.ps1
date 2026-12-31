@@ -199,7 +199,7 @@ Check ($starts -eq 2 -and $stops -eq 1)
 Check ('probe-listener' -in $trace)
 $listener=12
 # No listener and a persistent viewer must not trigger a second process.
-$viewer=$true; $ticks=-200
+$viewer=$true; $ticks=-2000
 Reject { Restore-TrialDesktop $original }
 Check (!$task -and $starts -eq 2 -and $stops -eq 1 -and 'wait-listener' -in $trace)
 $viewer=$false
@@ -207,6 +207,24 @@ $viewer=$false
 $count=0; $ticks=0; $afterRegister='viewer'; $request=$false
 Check (Restore-TrialDesktop $original)
 Check ($starts -eq 3 -and !$task -and !$viewer -and $request)
+# Observed on Windows 10 Home, 30 Dec 2026: 0.1.9 was asked to start at 22:48:45
+# and was not listening 11 s later. A slow start is not a failed return.
+$count=0; $ticks=0; $afterRegister=''; $request=$false; $task=$null
+$slow={ $script:starts++; $script:count=1; $script:waitForListener=$script:slowTicks }
+Set-Item function:Start-ScheduledTask $slow
+$slowTicks=200                                  # 100 s without a listener
+$before=$starts
+Check (Restore-TrialDesktop $original)
+Check ($starts -eq $before+1 -and !$task -and $request -and $clock.Elapsed.TotalSeconds -gt 100)
+# The user's own logon entry can be as slow. Never start a second copy.
+$count=1; $request=$false; $waitForListener=200; $before=$starts
+Check (Restore-TrialDesktop $original)
+Check ($starts -eq $before -and !$request)
+# Bounded: a program that never listens still fails, and says where.
+$waitForListener=100000; $trace=@()
+Reject { Restore-TrialDesktop $original }
+Check ($clock.Elapsed.TotalSeconds -ge 180 -and $clock.Elapsed.TotalSeconds -lt 215 -and 'wait-listener' -in $trace -and $starts -eq $before)
+$waitForListener=0
 function Busy($action) {
     try { & $action | Out-Null } catch { return }
     throw "Expected busy at $($MyInvocation.ScriptLineNumber)"
@@ -297,7 +315,7 @@ function Get-TrialEdition { 'legacy' }
 function Assert-PreviousRestored {}
 function Assert-TrialHistory([switch]$Restored) { Check $Restored.IsPresent }
 function Invoke-TrialMsi { throw 'No installer in the desktop fixture' }
-$count=1; $viewer=$true; $ticks=-200; $afterRegister=''; $trace=@()
+$count=1; $viewer=$true; $ticks=-2000; $afterRegister=''; $trace=@()
 $starts=0; $registrations=0; $healthyChecks=0
 Reject { Invoke-TrialReturn -Timer }
 Check ($marks['machine-restored'] -and !$marks['done'] -and !$marks['disarmed'])

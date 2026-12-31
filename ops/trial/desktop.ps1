@@ -255,9 +255,12 @@ function Restore-TrialDesktop {
         $name = "GourmelyPrint-Trial019-$($Desktop.Hash.Substring(0,20))-$([int]$Desktop.ProcessId)"
         # The return gate serializes the operator and clock. Neither a same-name
         # viewer nor a Start request proves the pinned desktop is serving.
+        # Without any program there is nothing to wait for beyond 25 seconds. Once
+        # one is starting, allow three minutes: the shop's till needs more
+        # than the eleven seconds left on 30 Dec 2026 to open its listener.
         $timer=Start-TrialObservation
-        $empty=0; $requested=$false; $healthy=$null
-        for ($i=0; $i -lt 50 -and $timer.Elapsed.TotalSeconds -lt 25; $i++) {
+        $empty=0; $requested=$false; $healthy=$null; $limit=25
+        for ($i=0; $i -lt 440 -and $timer.Elapsed.TotalSeconds -lt $limit; $i++) {
             if ($i) { Start-Sleep -Milliseconds 500 }
             $stage='wait-process'
             $processes=@(Get-LegacyProcesses)
@@ -270,11 +273,13 @@ function Restore-TrialDesktop {
                 if ($timer.Elapsed.TotalSeconds -ge 8 -and $empty -ge 2 -and !$requested) {
                     $result = Request-TrialDesktop $name $cashier $exe $Desktop
                     $requested = $result -ne 'observe'
+                    if ($requested) { $limit=$timer.Elapsed.TotalSeconds + 180 }
                     $empty=0
                 }
                 continue
             }
             $empty=0
+            if ($limit -eq 25) { $limit=$timer.Elapsed.TotalSeconds + 180 }
             $stage='wait-listener'
             if (!$listeners.Count -or !$processes.Count) { continue }
             $stage='health'

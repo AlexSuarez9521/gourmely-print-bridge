@@ -23,7 +23,7 @@ function Start-ReturnClock {
     $a = New-ScheduledTaskAction -Execute $id.Exe -Argument $id.Arguments -WorkingDirectory $PSScriptRoot
     $p = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
     $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -AllowStartIfOnBatteries `
-        -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+        -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
     $start = New-ScheduledTaskTrigger -AtStartup
     $repeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)
     Register-ScheduledTask -TaskName $id.Name -TaskPath '\' -Description $id.Name -Principal $p `
