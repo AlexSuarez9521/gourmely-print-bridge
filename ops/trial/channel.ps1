@@ -59,7 +59,7 @@ public sealed class TrialChannel : IDisposable {
         var doc = Json(body);
         var relay = Field(doc, "relay", "object");
         var version = Field(doc, "version", "string").InnerText;
-        if (!Flag(doc, "ok") || version != "0.2.0") throw new InvalidDataException();
+        if (!Flag(doc, "ok") || !Regex.IsMatch(version, @"\A0\.2\.[0-9]{1,4}\z")) throw new InvalidDataException();
         Field(doc, "configuration_security", "null");
         return new Summary {
             Version = version, Paired = Flag(relay, "paired"), Connected = Flag(relay, "connected"),

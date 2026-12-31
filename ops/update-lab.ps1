@@ -41,7 +41,7 @@ function Write-LabSignature([ValidateSet('trusted','foreign')]$KeyName, [string]
 function Build-Engine($version) {
     if (Test-Path Env:GOURMELY_LAB_FAIL) { Remove-Item Env:GOURMELY_LAB_FAIL }
     $env:GOURMELY_LAB_ENGINE_VERSION = $version
-    if ($version -eq '0.2.2') { $env:GOURMELY_LAB_FAIL = '1' }
+    if ($version -eq $v2) { $env:GOURMELY_LAB_FAIL = '1' }
     cargo clean --release --locked -p print-bridge
     cargo build --release --locked --bin print-bridge --features tauri/custom-protocol,service-lab
     Copy-Item "$env:CARGO_TARGET_DIR/release/print-bridge.exe" "$work/$version.exe"
@@ -56,7 +56,7 @@ function Prepare-Feed([int]$Sequence, $Version, [switch]$WrongManifest, [switch]
         Write-LabSignature $key $file
         $target = if ($Excluded) { [guid]::NewGuid().ToString() } else { $station }
         $offer += @{
-            stations=@($target); minimum_version='0.2.0'; version=$Version; arch='x86_64'
+            stations=@($target); minimum_version=$v0; version=$Version; arch='x86_64'
             size=(Get-Item $file).Length; sha256=(Get-FileHash $file).Hash.ToLowerInvariant()
             signature=(Get-Content "$file.sig" -Raw).Trim()
         }
@@ -104,8 +104,8 @@ function Get-HealthyEngine($version) {
     $svc = Service
     $owners = @(Get-NetTCPConnection -State Listen -LocalPort 8181)
     $workers = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$supervisor AND (Name='print-bridge.exe' OR Name='engine-a.exe' OR Name='engine-b.exe')")
-    $expected = if ($version -eq '0.2.0') { $bootstrap }
-                elseif ($version -eq '0.2.3') { "$updates\engine-b.exe" }
+    $expected = if ($version -eq $v0) { $bootstrap }
+                elseif ($version -eq $v3) { "$updates\engine-b.exe" }
                 else { "$updates\engine-a.exe" }
     if ($svc.State -ne 'Running' -or $svc.StartName -ne $account -or $svc.ProcessId -ne $supervisor -or
         $workers.Count -ne 1 -or $owners.Count -ne 1 -or $owners[0].LocalAddress -ne '127.0.0.1' -or
@@ -157,8 +157,8 @@ function Wait-Active($version, $sequence, $blocked, $previous = 0) {
         $record = Read-Record
         if (!$record -or !$record.feed -or $record.feed[0] -lt $sequence) { continue }
         if ($blocked -and $record.blocked_through -ne $blocked) { continue }
-        if ($version -eq '0.2.1' -and $null -eq $record.active) { continue }
-        if ($version -eq '0.2.3' -and $record.active.version -eq '0.2.1') { continue }
+        if ($version -eq $v1 -and $null -eq $record.active) { continue }
+        if ($version -eq $v3 -and $record.active.version -eq $v1) { continue }
         Assert-UpdateRecord $record $sequence $digests[$sequence] $version $blocked
         $worker = Get-HealthyEngine $version
         if (!$worker -or $worker -eq $previous) { continue }
@@ -229,7 +229,7 @@ function Send-HeldTicket($worker) {
     # The separate supervised-trial kit must still reject a downloaded slot.
     . "$PSScriptRoot/trial/channel.ps1"
     Initialize-TrialChannel
-    Assert-Engine (Get-HealthyEngine '0.2.1') $worker (Service).ProcessId $supervisor
+    Assert-Engine (Get-HealthyEngine $v1) $worker (Service).ProcessId $supervisor
     $wire = New-TrialTransport
     try {
         $peer = @(Get-NetTCPConnection -State Established -LocalPort 8181 -RemotePort $wire.Port)
@@ -273,7 +273,7 @@ try {
     if ($LASTEXITCODE -ne 0 -or !($pinTest -match 'test result: ok. 1 passed; 0 failed;')) {
         throw 'The pinned update directory must support atomic publication without root replacement'
     }
-    foreach ($version in '0.2.0','0.2.1','0.2.2','0.2.3') { Build-Engine $version }
+    foreach ($version in $v0,$v1,$v2,$v3) { Build-Engine $version }
 } finally { Pop-Location }
 if (@(Get-FileHash "$work/*.exe" | Select-Object -ExpandProperty Hash -Unique).Count -ne 4) {
     throw 'Expected four different engine builds'
@@ -295,7 +295,7 @@ if (!$queues.Count) {
     $queues = @(Get-Printer -Name $name)
 }
 New-Item -ItemType Directory $root | Out-Null
-Copy-Item "$work/0.2.0.exe" $bootstrap
+Copy-Item "$work/$v0.exe" $bootstrap
 Private-Directory $data
 @{
     serverUrl='http://127.0.0.1:1'; stationId=$station; roles=@(); localAuth='secret'
@@ -317,19 +317,19 @@ Prepare-Feed 1 $null
 $traceStart = Get-Date
 Start-Service GourmelyPrint
 $supervisor = (Service).ProcessId
-$initial = Wait-Active '0.2.0' 1 $null
-Assert-Stable '0.2.0' 1 $null $initial 15
+$initial = Wait-Active $v0 1 $null
+Assert-Stable $v0 1 $null $initial 15
 
-Prepare-Feed 2 '0.2.1' -WrongManifest
-Assert-Stable '0.2.0' 1 $null $initial 12 -Rejection 6515
+Prepare-Feed 2 $v1 -WrongManifest
+Assert-Stable $v0 1 $null $initial 12 -Rejection 6515
 Write-Host 'Foreign manifest: feed floor unchanged'
-Prepare-Feed 3 '0.2.1' -WrongImage
-Assert-Engine (Wait-Active '0.2.0' 3 $null) $initial (Service).ProcessId $supervisor
-Assert-Stable '0.2.0' 3 $null $initial 12 -Rejection 6516
+Prepare-Feed 3 $v1 -WrongImage
+Assert-Engine (Wait-Active $v0 3 $null) $initial (Service).ProcessId $supervisor
+Assert-Stable $v0 3 $null $initial 12 -Rejection 6516
 Write-Host 'Foreign image: no trial'
-Prepare-Feed 4 '0.2.1' -Excluded
-Assert-Engine (Wait-Active '0.2.0' 4 $null) $initial (Service).ProcessId $supervisor
-Assert-Stable '0.2.0' 4 $null $initial 9
+Prepare-Feed 4 $v1 -Excluded
+Assert-Engine (Wait-Active $v0 4 $null) $initial (Service).ProcessId $supervisor
+Assert-Stable $v0 4 $null $initial 9
 Write-Host 'Another station: no trial'
 $driver = 'Generic / Text Only'
 if (!(Get-PrinterDriver -Name $driver -ErrorAction SilentlyContinue)) { Add-PrinterDriver -Name $driver }
@@ -341,36 +341,36 @@ New-PausedQueue 'M649-Other'
 'Unrelated document' | Out-Printer -Name 'M649-Other'
 $foreign = Held-Job 'M649-Other'
 $before = (Get-WinEvent -LogName Application -MaxEvents 1).RecordId
-Prepare-Feed 5 '0.2.1'
-$good = Wait-Active '0.2.1' 5 '0.2.1' $initial
-Assert-Stable '0.2.1' 5 '0.2.1' $good 15
+Prepare-Feed 5 $v1
+$good = Wait-Active $v1 5 $v1 $initial
+Assert-Stable $v1 5 $v1 $good 15
 Assert-UnchangedJob $foreign
 if (Get-QueueNotices (Read-ApplicationSince $before) $before) { throw 'Unrelated work delayed the update' }
 Write-Host '0.2.1 active with an unrelated held job untouched; no queue warnings.'
 
 # Pause a valid next image for this exact station. Wait for its signed
 # sequence in durable state, not just an unchanged PID during a timeout.
-Prepare-Feed 6 '0.2.2' -Pause
-Assert-Engine (Wait-Active '0.2.1' 6 '0.2.1') $good (Service).ProcessId $supervisor
-Assert-Stable '0.2.1' 6 '0.2.1' $good 15
+Prepare-Feed 6 $v2 -Pause
+Assert-Engine (Wait-Active $v1 6 $v1) $good (Service).ProcessId $supervisor
+Assert-Stable $v1 6 $v1 $good 15
 Write-Host 'Signed pause persisted for this station; same engine. Resuming at the next sequence.'
 $timer = [Diagnostics.Stopwatch]::StartNew()
-Prepare-Feed 7 '0.2.2'
+Prepare-Feed 7 $v2
 do {
     Start-Sleep -Milliseconds 300
     $trial = Get-CimInstance Win32_Process -Filter "ParentProcessId=$supervisor AND Name='engine-b.exe'"
     if ($timer.Elapsed.TotalSeconds -gt 90) { throw 'Failed trial never started' }
 } until ($trial)
 if ($trial.ExecutablePath -ne "$updates\engine-b.exe" -or $trial.SessionId -ne 0) { throw 'Unexpected trial path or session' }
-$restored = Wait-Active '0.2.1' 7 '0.2.2' $good
+$restored = Wait-Active $v1 7 $v2 $good
 Write-Host "Unresponsive trial to healthy fallback (including poll): $($timer.ElapsedMilliseconds) ms"
-Assert-Stable '0.2.1' 7 '0.2.2' $restored 18
-Prepare-Feed 8 '0.2.2'
-Assert-Engine (Wait-Active '0.2.1' 8 '0.2.2') $restored (Service).ProcessId $supervisor
-Assert-Stable '0.2.1' 8 '0.2.2' $restored 18
+Assert-Stable $v1 7 $v2 $restored 18
+Prepare-Feed 8 $v2
+Assert-Engine (Wait-Active $v1 8 $v2) $restored (Service).ProcessId $supervisor
+Assert-Stable $v1 8 $v2 $restored 18
 # A previously signed, byte-identical release cannot lower either floor.
 Publish-LabOffer 7
-Assert-Stable '0.2.1' 8 '0.2.2' $restored 15 -Rejection 6514
+Assert-Stable $v1 8 $v2 $restored 15 -Rejection 6514
 Write-Host 'Older signed offer refused; same supervisor, engine, sequence and trial floor.'
 # A fresh service ticket must postpone the update even after the service
 # has gone quiet. Then the warning MUST predate activation, not follow it.
@@ -378,14 +378,14 @@ New-PausedQueue 'CAJA'
 Send-HeldTicket $restored
 $ours = Held-Job 'CAJA'
 $cursor = (Get-WinEvent -LogName Application -MaxEvents 1).RecordId
-Prepare-Feed 9 '0.2.3'
-Assert-Engine (Wait-Active '0.2.1' 9 '0.2.2') $restored (Service).ProcessId $supervisor
-Assert-Stable '0.2.1' 9 '0.2.2' $restored 6
+Prepare-Feed 9 $v3
+Assert-Engine (Wait-Active $v1 9 $v2) $restored (Service).ProcessId $supervisor
+Assert-Stable $v1 9 $v2 $restored 6
 $waiting = @(Get-QueueNotices (Read-ApplicationSince $cursor) $cursor)
 if ($waiting.Count -ne 1 -or $waiting[0].Id -ne 6520) { throw 'Missing deferral with old worker still healthy' }
 Write-Host '6520: postponed with held service job; original worker and trial floor unchanged.'
-$next = Wait-Active '0.2.3' 9 '0.2.3' $restored
-Assert-Stable '0.2.3' 9 '0.2.3' $next 12
+$next = Wait-Active $v3 9 $v3 $restored
+Assert-Stable $v3 9 $v3 $next 12
 $started = (Get-CimInstance Win32_Process -Filter "ProcessId=$next").CreationDate
 Assert-QueueHistory (Read-ApplicationSince $cursor) $cursor $started
 Assert-UnchangedJob $ours

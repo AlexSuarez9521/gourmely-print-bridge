@@ -16,7 +16,7 @@ test('isolated hosted MSI build from the pinned Tauri release, never a publicati
   assert.match(yaml, /75b4cb1270b13888224152e144671a5d64987a14/);
   assert.match(yaml, /npm run tauri -- build --bundles msi/);
   assert.match(yaml, /--lib windows_acl::handoff::tests/);
-  assert.equal(yaml.match(/persist-credentials: false/g)?.length, 7);
+  assert.equal(yaml.match(/persist-credentials: false/g)?.length, 8);
   assert.doesNotMatch(yaml, /secrets|self-hosted|workflow_dispatch/i);
 });
 
@@ -77,7 +77,7 @@ test('SCM and worker recover separately, keeping the updater isolated from the f
   const lab = readContract('ops/msi/lab.ps1');
   assert.match(lab, /Get-TrialOwner/);
   assert.match(lab, /\$fresh\.Kill\(\)[\s\S]+\$parent\.Kill\(\)[\s\S]+\$replacement\.WaitForExit/);
-  assert.match(lab, /Healthy '0\.2\.0' \$false[\s\S]+Rename-Item -LiteralPath \$updates[\s\S]+Transaction legacy\s+Assert-Version '0\.1\.9'/);
+  assert.match(lab, /Healthy \$thisVersion \$false[\s\S]+Rename-Item -LiteralPath \$updates[\s\S]+Transaction legacy\s+Assert-Version '0\.1\.9'/);
   assert.match(readContract('ops/msi/trial-lab.ps1'), /refs\/heads\/lab\/m649-combined/);
   assert.match(readContract('src-tauri/src/service.rs'), /service_supervisor::run\([\s\S]+serve_wss\(settings, relay, true\)/);
   assert.match(readContract('src-tauri/src/lib.rs'), /serve_wss\(settings, server_relay, false\)/);
@@ -93,9 +93,11 @@ test('only the tested MSI and its checksum leave a green disposable lab', () => 
   assert.ok(workflow.indexOf('name: msi-proof') > workflow.indexOf('run: ./ops/msi/lab.ps1'));
   const job = id => workflow.split(`\n  ${id}:\n`)[1].split(/\n  [a-z]+:\n/)[0];
   assert.match(job('setup'), /ops\/setup\/lab\.ps1 -Kit \$kit/);
+  assert.match(job('cuts'), /ops\/setup\/cuts\.ps1 -Kit/);
+  assert.match(job('msi'), /hosted_ticket_survives_a_spooler_restart -- --ignored --exact[^]+1 passed/);
   // Nothing is kept for a shop unless every rehearsal passed, with equal bytes.
   const last = job('candidate');
-  assert.match(last, /^    needs: \[busy, updater, packages, msi, setup\]\n/);
+  assert.match(last, /^    needs: \[busy, updater, packages, msi, setup, cuts\]\n/);
   assert.doesNotMatch(last, /always\(\)|cancelled\(\)|continue-on-error/);
   assert.ok(last.indexOf('all/msi-proof/SHA256SUMS') < last.indexOf('name: definitive-candidate'));
   for (const name of ['definitive-candidate', 'service-msi-combined-lab-only']) {
@@ -104,7 +106,7 @@ test('only the tested MSI and its checksum leave a green disposable lab', () => 
   }
   assert.match(workflow, /hosted_windows_queue -- --ignored --exact/);
   const script = readContract('ops/msi/lab.ps1');
-  assert.ok(script.indexOf('/printers/access') > script.indexOf("Healthy '0.2.0' $true"));
+  assert.ok(script.indexOf('/printers/access') > script.indexOf("Healthy $thisVersion $true"));
   assert.match(script, /curl.exe --http1.1/);
   assert.match(script, /\/printers\/access/);
   const firstHash = script.indexOf('Get-FileHash $serviceMsi');
@@ -144,7 +146,7 @@ test('the next MSI and fault injector stay in the hosted lab, never in the trial
 test('each paired service health check requires a live updater without stopping the service', () => {
   const lab = readContract('ops/msi/lab.ps1');
   const health = lab.slice(lab.indexOf('function Healthy('), lab.indexOf('return $worker'));
-  assert.match(health, /if \(\$version -eq '0\.2\.0'\) \{[\s\S]+?Unexpected SCM configuration or ACL warning'[\s\S]+?if \(\$paired\) \{ Wait-PairedHeartbeat \$svc\.ProcessId \$worker \}\s*\} elseif/);
+  assert.match(health, /if \(\$version -eq \$thisVersion\) \{[\s\S]+?Unexpected SCM configuration or ACL warning'[\s\S]+?if \(\$paired\) \{ Wait-PairedHeartbeat \$svc\.ProcessId \$worker \}\s*\} elseif/);
   const probe = readContract('ops/msi/upgrade.ps1');
   assert.match(probe, /\$id = Get-ServiceProduct\s+\$before = Get-UpgradeSnapshot\s+if \(\$Paired -and !\$before\.updateFiles\)/);
   assert.equal(probe.match(/Assert-UpgradeSnapshot \$before \(Get-UpgradeSnapshot\)/g)?.length, 2);
@@ -178,9 +180,9 @@ test('the outgoing MSI owns rollback; the probe only observes startup and health
   const probe = readContract('ops/msi/upgrade.ps1');
   assert.doesNotMatch(probe, /Start-Service|Restart-Service|sc(?:\.exe)?\s+start|\.StartService\(/i);
   assert.doesNotMatch(probe, /Stop-ProbeService|Stop-Service|\.Kill\(/);
-  assert.match(probe, /Assert-ViewerRefusal \$Paired[\s\S]+Transaction next -InjectFailure[\s\S]+?Healthy '0\.2\.0' \$Paired/);
+  assert.match(probe, /Assert-ViewerRefusal \$Paired[\s\S]+Transaction next -InjectFailure[\s\S]+?Healthy \$thisVersion \$Paired/);
   assert.match(probe, /Transaction next -Viewer[\s\S]+?\.ProcessId -ne \$supervisor/);
-  assert.match(probe, /\$viewer\.Dispose\(\)[\s\S]+?Healthy '0\.2\.0' \$Paired[\s\S]+?\(Get-TrialOwner\) -ne \$engine/);
+  assert.match(probe, /\$viewer\.Dispose\(\)[\s\S]+?Healthy \$thisVersion \$Paired[\s\S]+?\(Get-TrialOwner\) -ne \$engine/);
   assert.match(readContract('ops/msi/conditions.ps1'), /Assert-LinkedRollback \$session/);
 });
 

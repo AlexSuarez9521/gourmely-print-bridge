@@ -10,6 +10,8 @@ foreach ($path in 'ops/update-lab.ps1', 'ops/update-lab-checks.ps1') {
     if ($issues.Count) { throw "$path contains parser errors" }
 }
 . ./ops/update-lab-checks.ps1
+# The samples below are fixed; the rehearsal follows the program's version.
+$v0, $v1, $v2, $v3 = '0.2.0', '0.2.1', '0.2.2', '0.2.3'
 $hosted = @{
     GITHUB_ACTIONS = 'true'; LAB_ENVIRONMENT = 'github-hosted'; RUNNER_OS = 'Windows'
     GITHUB_REF = 'refs/heads/lab/m649-combined'; GITHUB_EVENT_NAME = 'push'

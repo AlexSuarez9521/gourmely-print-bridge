@@ -5,6 +5,8 @@ Set-StrictMode -Version Latest
 . "$PSScriptRoot/../lab-handover.ps1"
 Assert-LabRunner ([Environment]::GetEnvironmentVariables()) $IsWindows
 . "$PSScriptRoot/checks.ps1"
+$thisVersion = (Get-Content "$PSScriptRoot/../../src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json).version
+$nextVersion = $thisVersion -replace '\d+$', ([int]$thisVersion.Split('.')[2] + 1)
 . "$PSScriptRoot/upgrade.ps1"
 . "$PSScriptRoot/../trial/channel.ps1"
 
@@ -99,7 +101,7 @@ function Healthy($version, [bool]$paired, $prior = 0, $Registration = $version) 
         $raw = curl.exe --silent --fail --max-time 2 --noproxy '*' --resolve "$($name):8181:127.0.0.1" "https://$($name):8181/health"
         if ($LASTEXITCODE) { continue }
         $health = $raw | ConvertFrom-Json
-        if ($version -eq '0.2.0') {
+        if ($version -eq $thisVersion) {
             $svc = Service
             if ($svc.State -eq 'Start Pending') { continue }
             $worker = Get-Process -Id (Get-TrialOwner) -ErrorAction Stop
@@ -116,7 +118,7 @@ function Healthy($version, [bool]$paired, $prior = 0, $Registration = $version) 
             throw 'Wrong engine, pairing or ledger'
         }
         if ($paired -and (Get-FileHash $config).Hash -cne $configHash) { throw 'Station settings changed' }
-        if ($version -eq '0.2.0') {
+        if ($version -eq $thisVersion) {
             if ($svc.State -ne 'Running' -or $svc.ProcessId -eq $worker.Id -or $worker.SessionId -ne 0 -or
                 $svc.PathName -ne ('"' + $exe + '" --service') -or $svc.StartName -ne $account -or
                 $svc.StartMode -ne 'Auto' -or $health.configuration_security -or
@@ -167,18 +169,18 @@ if ($BusyOnly) {
 # First exercise an empty installation on this VM, then park its private
 # directories together. No job is canceled and no queue is removed.
 Transaction service
-$fresh = Healthy '0.2.0' $false
+$fresh = Healthy $thisVersion $false
 if ((Previous) -or !(Test-Path $config)) { throw 'Invalid clean installation' }
 # Kill the engine, then the SCM supervisor. Distinguish in-process
 # worker replacement from SCM recovery, and prove the job reaped its child.
 $parent = Get-Process -Id (Service).ProcessId -ErrorAction Stop
 $fresh.Kill()
 if (!$fresh.WaitForExit(10000)) { throw 'Injected crash did not stop process' }
-$replacement = Healthy '0.2.0' $false $fresh.Id
+$replacement = Healthy $thisVersion $false $fresh.Id
 if ($parent.HasExited -or (Service).ProcessId -ne $parent.Id) { throw 'Worker loss took down supervisor' }
 $parent.Kill()
 if (!$parent.WaitForExit(10000) -or !$replacement.WaitForExit(10000)) { throw 'Orphan after supervisor loss' }
-Healthy '0.2.0' $false $replacement.Id | Out-Null
+Healthy $thisVersion $false $replacement.Id | Out-Null
 # Three crashes in a day used to leave a shop without printing until a restart.
 $failure = (& sc.exe qfailure GourmelyPrint) -join "`n"
 if (@([regex]::Matches($failure, 'RESTART')).Count -ne 3) {
@@ -189,7 +191,7 @@ foreach ($crash in 2..5) {
     $engine = Get-TrialOwner
     $dead.Kill()
     if (!$dead.WaitForExit(10000)) { throw 'Supervisor did not stop' }
-    Healthy '0.2.0' $false $engine | Out-Null
+    Healthy $thisVersion $false $engine | Out-Null
 }
 Write-Host 'Five supervisor losses in a row: Windows restarted the service every time.'
 if ((Service).ProcessId -eq $parent.Id) { throw 'SCM did not replace the supervisor' }
@@ -234,7 +236,7 @@ $legacy.Kill()
 if (!$legacy.WaitForExit(10000)) { throw 'Legacy did not exit' }
 Transaction service
 if ((Previous) -cne $sid) { throw 'No exact rollback principal' }
-Healthy '0.2.0' $true | Out-Null
+Healthy $thisVersion $true | Out-Null
 # The guarded service owns 8181. Send only the synthetic key to the
 # loopback address through stdin; no proxy, redirect or command-line token.
 $secret = (Get-Content -Raw -LiteralPath $config | ConvertFrom-Json).localSecret
@@ -269,14 +271,14 @@ $legacy.Kill()
 if (!$legacy.WaitForExit(10000)) { throw 'Restored process did not exit' }
 # Rehearse both upgrade outcomes with the original pairing still present.
 Transaction service
-Healthy '0.2.0' $true | Out-Null
+Healthy $thisVersion $true | Out-Null
 Invoke-UpgradeProbe $true
 if ((AclSnapshot) -cne $acl -or (Get-FileHash $config).Hash -cne $configHash) { throw 'Next MSI lost legacy ownership' }
 Transaction legacy
 Assert-Version '0.1.9'
 if ((Get-FileHash $exe).Hash -cne $oldHash) { throw 'Legacy image changed before trial' }
 # Only this disposable Windows VM rehearses a restrictive client policy.
-if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REF -cne 'refs/heads/lab/m649-combined') {
+if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REF -cnotin @('refs/heads/lab/m649-combined', 'refs/heads/main')) {
     throw 'Disposable trial runner required'
 }
 function Invoke-LabWindowsShell {

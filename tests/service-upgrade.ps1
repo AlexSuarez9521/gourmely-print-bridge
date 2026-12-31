@@ -2,6 +2,7 @@ $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 . "$PSScriptRoot/../ops/msi/checks.ps1"
 . "$PSScriptRoot/../ops/msi/upgrade.ps1"
+$thisVersion, $nextVersion = '0.2.0', '0.2.1'
 function Reject($call) { try { & $call } catch { return }; throw "Accepted at $($MyInvocation.ScriptLineNumber)" }
 $good=@'
 Fin de la accion 12:00:00: RemoveExistingProducts. Valor devuelto 1.

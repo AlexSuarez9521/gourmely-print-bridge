@@ -135,7 +135,7 @@ function Get-TrialEdition {
     }
     if ($versions.Count -eq 1) {
         if ($versions[0] -in @('0.1.9','0.1.9.0')) { return 'legacy' }
-        if ($versions[0] -in @('0.2.0','0.2.0.0')) { return 'service' }
+        if ($versions[0] -match '^0\.2\.\d+(\.0)?$') { return 'service' }
     }
     throw 'Unknown or duplicate product registration.'
 }

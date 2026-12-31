@@ -45,7 +45,7 @@ function Assert-RollbackRefusal([bool]$Paired) {
     $supervisor = (Service).ProcessId
     $engine = Get-TrialOwner
     Transaction next -NoRollback
-    Healthy '0.2.0' $Paired | Out-Null
+    Healthy $thisVersion $Paired | Out-Null
     if ((Service).ProcessId -ne $supervisor -or (Get-TrialOwner) -ne $engine) {
         throw 'Disabled rollback refusal replaced the supervisor or engine'
     }
@@ -61,7 +61,7 @@ function Assert-QuietStart([bool]$Paired) {
     $status = Start-Process $exe -ArgumentList '--status' -PassThru
     if ($status.WaitForExit(3000)) { throw 'The requested status window did not open' }
     if (!$status.WaitForExit(75000)) { throw 'The status window did not close by itself' }
-    Healthy '0.2.0' $Paired | Out-Null
+    Healthy $thisVersion $Paired | Out-Null
     Write-Host "Logon start silent; requested status window closed by itself; paired=$Paired."
 }
 
@@ -86,7 +86,7 @@ function Assert-ViewerRefusal([bool]$Paired) {
         $viewer.Dispose()
     }
     # The trusted health check requires exactly two processes, not the decoy.
-    Healthy '0.2.0' $Paired | Out-Null
+    Healthy $thisVersion $Paired | Out-Null
     if ((Service).ProcessId -ne $supervisor -or (Get-TrialOwner) -ne $engine) {
         throw 'Viewer refusal replaced the live service or engine'
     }
@@ -263,20 +263,20 @@ function Invoke-UpgradeProbe([bool]$Paired) {
     Assert-ViewerRefusal $Paired
     if ((Get-ServiceProduct) -cne $id) { throw 'Viewer refusal changed the package' }
     Transaction next -InjectFailure
-    Assert-Version '0.2.0'
+    Assert-Version $thisVersion
     if ((Get-ServiceProduct) -cne $id) { throw 'Rollback lost the original product' }
     # The outgoing MSI must request startup. Healthy waits for readiness.
     if ((Service).State -notin 'Start Pending','Running') {
         throw 'Rollback did not start the original service'
     }
-    Healthy '0.2.0' $Paired | Out-Null
+    Healthy $thisVersion $Paired | Out-Null
     Assert-UpgradeSnapshot $before (Get-UpgradeSnapshot)
     Write-Host "Late MSI failure: 0.2.0 resumed without lab startup; identity, data and ACL unchanged; paired=$Paired."
 
     Transaction next
     # The package version changes. The fixture deliberately embeds the very
     # same executable and must NOT identify itself as a new build on /health.
-    Healthy '0.2.0' $Paired -Registration '0.2.1' | Out-Null
+    Healthy $thisVersion $Paired -Registration $nextVersion | Out-Null
     if ((Get-ServiceProduct) -ceq $id) { throw 'The product code did not change' }
     Assert-UpgradeSnapshot $before (Get-UpgradeSnapshot)
     Write-Host "0.2.1 package with 0.2.0 engine: ownership, data and ACL unchanged; paired=$Paired."

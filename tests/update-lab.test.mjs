@@ -10,7 +10,7 @@ test('updater rehearsal has one branch, read-only checkout and no publication', 
   const entry = readFileSync(new URL('.github/workflows/service-msi.yml', cwd), 'utf8');
   assert.match(entry, /branches: \[lab\/m649-combined\]/);
   assert.match(entry, /\n  updater:\s+needs: busy\s+uses: \.\/\.github\/workflows\/service-update-lab\.yml\s/);
-  assert.match(entry, /\n  candidate:\s+needs: \[busy, updater, packages, msi, setup\]/);
+  assert.match(entry, /\n  candidate:\s+needs: \[busy, updater, packages, msi, setup, cuts\]/);
   assert.match(entry, /node --test tests\/setup\.test\.mjs tests\/service-msi\.test\.mjs tests\/trial-channel\.test\.mjs tests\/trial-desktop\.test\.mjs tests\/trial-flow\.test\.mjs tests\/trial-history\.test\.mjs/);
   assert.match(source, /on:\s+workflow_call:\s+permissions:/);
   assert.doesNotMatch(source, /^\s*(push|ref|secrets):/m);
@@ -126,8 +126,8 @@ test('the updater scopes its queue probe without weakening setup or the active e
 
 test('one hosted rehearsal exercises both held queues and a real, healthy switch', () => {
   const lab = readFileSync(new URL('ops/update-lab.ps1', cwd), 'utf8').replaceAll('\r\n', '\n');
-  assert.match(lab, /Assert-UpdateRunner [^]*New-PausedQueue 'M649-Other'[^]*Out-Printer -Name 'M649-Other'[^]*Prepare-Feed 5 '0\.2\.1'[^]*Assert-UnchangedJob \$foreign/);
-  assert.match(lab, /New-PausedQueue 'CAJA'[^]*Send-HeldTicket \$restored[^]*Prepare-Feed 9 '0\.2\.3'[^]*Assert-Stable '0\.2\.1' 9 '0\.2\.2' \$restored[^]*Wait-Active '0\.2\.3' 9 '0\.2\.3' \$restored[^]*Assert-QueueHistory[^]*Assert-UnchangedJob \$ours/);
+  assert.match(lab, /Assert-UpdateRunner [^]*New-PausedQueue 'M649-Other'[^]*Out-Printer -Name 'M649-Other'[^]*Prepare-Feed 5 \$v1[^]*Assert-UnchangedJob \$foreign/);
+  assert.match(lab, /New-PausedQueue 'CAJA'[^]*Send-HeldTicket \$restored[^]*Prepare-Feed 9 \$v3[^]*Assert-Stable \$v1 9 \$v2 \$restored[^]*Wait-Active \$v3 9 \$v3 \$restored[^]*Assert-QueueHistory[^]*Assert-UnchangedJob \$ours/);
   assert.match(lab, /Get-NetTCPConnection -State Established[^]*\.OwningProcess -ne \$worker[^]*\.Exchange\('\/print', 1,/);
   assert.doesNotMatch(lab, /Remove-PrintJob|Resume-PrintJob|Restart-PrintJob|Remove-Printer|Set-Printer|\.Resume\(/i);
 });

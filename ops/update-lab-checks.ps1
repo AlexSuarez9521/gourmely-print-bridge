@@ -1,9 +1,13 @@
+# The program's own version and the three that follow it.
+$v0 = (Get-Content "$PSScriptRoot/../src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json).version
+$major, $minor, $patch = $v0.Split('.')
+$v1, $v2, $v3 = 1..3 | ForEach-Object { "$major.$minor.$([int]$patch + $_)" }
 # Only the combined lab push. Never run on the former updater-only branch.
 function Assert-UpdateRunner($Runner, [bool]$Windows) {
     if (!$Windows -or $PSVersionTable.PSVersion.Major -lt 7 -or
         $Runner['GITHUB_ACTIONS'] -cne 'true' -or $Runner['LAB_ENVIRONMENT'] -cne 'github-hosted' -or
         $Runner['GITHUB_REPOSITORY'] -cne 'AlexSuarez9521/gourmely-print-bridge' -or
-        $Runner['GITHUB_REF'] -cne 'refs/heads/lab/m649-combined' -or
+        $Runner['GITHUB_REF'] -cnotin @('refs/heads/lab/m649-combined', 'refs/heads/main') -or
         $Runner['GITHUB_EVENT_NAME'] -cne 'push' -or $Runner['RUNNER_OS'] -cne 'Windows') {
         throw 'Disposable hosted updater runner required'
     }
@@ -63,10 +67,10 @@ function Assert-UpdateRecord($Record, $Sequence, $Digest, $Version, $Blocked) {
         $Record.feed[1] -cne $Digest -or $Record.blocked_through -cne $Blocked) {
         throw "Unexpected feed or trial floor at sequence $Sequence"
     }
-    if ($Version -ceq '0.2.0') {
+    if ($Version -ceq $v0) {
         if ($null -ne $Record.active) { throw 'Bootstrap is not active' }
     } elseif ($Record.active.version -cne $Version -or $Record.active.alternate -isnot [bool] -or
-        $Record.active.alternate -ne ($Version -ceq '0.2.3')) {
+        $Record.active.alternate -ne ($Version -ceq $v3)) {
         throw 'Unexpected verified engine slot'
     }
 }
